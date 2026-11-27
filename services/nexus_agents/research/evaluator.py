@@ -89,11 +89,21 @@ class StrategyEvaluator:
         # shows agents OFFLINE and everything "lags"). Offload that CPU work to
         # a worker thread so the event loop stays responsive.
         symbol = self._pick_symbol(record)
-        ohlcv = await self._fetch_ohlcv(symbol, self._timeframe, self._bars)
-        return await asyncio.to_thread(self._evaluate_compute, record, symbol, ohlcv)
+        # FIX: the lab used to backtest EVERY strategy on M5, so the "(opt M15)"
+        # variants were identical and research could never improve a strategy
+        # by changing timeframe. Honour the record's own primary timeframe.
+        timeframe = self._pick_timeframe(record)
+        ohlcv = await self._fetch_ohlcv(symbol, timeframe, self._bars)
+        return await asyncio.to_thread(
+            self._evaluate_compute, record, symbol, timeframe, ohlcv,
+        )
 
     def _evaluate_compute(
-        self, record: StrategyRecord, symbol: str, ohlcv: "np.ndarray | None",
+        self,
+        record: StrategyRecord,
+        symbol: str,
+        timeframe: str,
+        ohlcv: "np.ndarray | None",
     ) -> EvaluationResult:
         """Synchronous CPU portion of evaluate() — run inside a worker thread."""
         signals, confidences = self._signals_for(record, ohlcv) if ohlcv is not None else (None, None)
@@ -106,7 +116,7 @@ class StrategyEvaluator:
                 sl_pips, tp_pips = _atr_sl_tp_pips(
                     ohlcv, pip_val, sl_mult=0.75, tp_mult=1.8,
                 )
-                bars_per_year = 252 * 24 * 12 if self._timeframe == "M5" else 252 * 24 * 4
+                bars_per_year = 252 * 24 * 12 if timeframe == "M5" else 252 * 24 * 4
                 sltp_bt = SLTPBacktester(
                     spread_pips=1.5,
                     pip_value=pip_val,
@@ -114,6 +124,7 @@ class StrategyEvaluator:
                     risk_per_trade=0.01,
                     max_hold_bars=12,
                     bars_per_year=bars_per_year,
+                    symbol=symbol,
                 )
                 result = sltp_bt.backtest(signals, sl_pips, tp_pips, ohlcv, confidences)
                 metrics = self._from_sltp_backtester(result)
@@ -130,7 +141,7 @@ class StrategyEvaluator:
                     pip_value=pip_val,
                     initial_capital=10_000.0,
                     risk_per_trade=0.02,
-                    bars_per_year=252 * 24 * 12,
+                    bars_per_year=bars_per_year,
                     max_hold_bars=12,
                 )
                 result = bt.backtest(signals, ohlcv, confidences)
@@ -357,6 +368,11 @@ class StrategyEvaluator:
         if record.pairs:
             return record.pairs[0].replace("/", "").upper()
         return os.getenv("NEXUS_RESEARCH_SYMBOL", "XAUUSD").upper()
+
+    def _pick_timeframe(self, record: StrategyRecord) -> str:
+        if record.timeframes:
+            return str(record.timeframes[0])
+        return self._timeframe
 
 
 # ── Tiny numeric helpers (avoid pandas dependency in this hot path) ──────────

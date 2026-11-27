@@ -11,8 +11,10 @@ healthy, and avoids cross-service file locking on Windows.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass, field, asdict
@@ -32,6 +34,56 @@ LIVE_DECISION_KEY = "strategy:decision:{symbol}"  # last verdict per symbol
 RESEARCH_LOG_KEY = "strategy:research:log"        # capped list of recent runs
 
 ALL_STATUSES = ("active", "backtested", "investigating", "rejected", "paused")
+
+
+# ── Identity helpers (dedupe research variants) ──────────────────────────────
+
+_OPT_TAG_RE = re.compile(r"\s*\((?:opt|optimized|optimised)[^)]*\)", re.IGNORECASE)
+_TRAILING_OPT_RE = re.compile(r"\s*\(opt\b.*$", re.IGNORECASE)
+_REGIME_TAG_RE = re.compile(
+    r"\[[^\]]*(?:optimised|optimized|regime)[^\]]*\]\s*", re.IGNORECASE,
+)
+
+
+def normalize_name(name: str) -> str:
+    """Strip accumulated ``(opt M5)`` / ``(opt M15)`` suffixes."""
+    out = str(name or "")
+    for _ in range(12):
+        previous = out
+        out = _OPT_TAG_RE.sub("", out)
+        out = _TRAILING_OPT_RE.sub("", out)
+        out = re.sub(r"\s+", " ", out).strip()
+        if out == previous:
+            break
+    return out
+
+
+def normalize_description(description: str) -> str:
+    """Strip accumulated ``[RANGING optimised]`` / regime tags."""
+    out = str(description or "")
+    for _ in range(12):
+        previous = out
+        out = _REGIME_TAG_RE.sub("", out)
+        out = re.sub(r"\s+", " ", out).strip()
+        if out == previous:
+            break
+    return out
+
+
+def strategy_fingerprint(record: "StrategyRecord") -> str:
+    """Stable identity of a strategy *idea*, ignoring TF experiment tags.
+
+    Variants that only change timeframe/regime wording must update the same
+    registry record instead of creating a new one on every research cycle.
+    """
+    parts = [
+        normalize_name(record.name).lower(),
+        (record.type or "").lower(),
+        ",".join(sorted((record.pairs or []))).lower(),
+        re.sub(r"\s+", " ", (record.entry_logic or "")).strip().lower(),
+        re.sub(r"\s+", " ", (record.exit_logic or "")).strip().lower(),
+    ]
+    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
 # ── Promotion rules ──────────────────────────────────────────────────────────
@@ -124,6 +176,8 @@ class StrategyRecordModel(BaseModel):
     net_pnl_pct: float = 0.0
     recent_results: list[bool] = Field(default_factory=list)
     promotion_reasons: list[str] = Field(default_factory=list)
+    evaluation_source: str = ""
+    fingerprint: str = ""
     proposed_by: str = "A12"
     created_at: float = 0.0
     updated_at: float = 0.0
@@ -156,6 +210,8 @@ class StrategyRecord:
     net_pnl_pct: float = 0.0
     recent_results: list[bool] = field(default_factory=list)
     promotion_reasons: list[str] = field(default_factory=list)
+    evaluation_source: str = ""   # sltp_backtester | backtester | synthetic | no_data
+    fingerprint: str = ""         # stable identity for dedupe
     proposed_by: str = "A12"
     created_at: float = 0.0
     updated_at: float = 0.0
@@ -202,6 +258,17 @@ class StrategyRegistry:
             await logger.awarning("registry.bad_record", id=strategy_id)
             return None
 
+    async def find_by_fingerprint(
+        self, record: StrategyRecord,
+    ) -> StrategyRecord | None:
+        """Return the existing record for the same strategy idea, if any."""
+        fingerprint = record.fingerprint or strategy_fingerprint(record)
+        for existing in await self.list():
+            existing_fp = existing.fingerprint or strategy_fingerprint(existing)
+            if existing_fp == fingerprint and existing.id != record.id:
+                return existing
+        return None
+
     async def list(self, *, status: str | None = None) -> list[StrategyRecord]:
         index = self._full(INDEX_KEY)
         try:
@@ -230,6 +297,7 @@ class StrategyRegistry:
         if not record.created_at:
             record.created_at = now
         record.updated_at = now
+        record.fingerprint = record.fingerprint or strategy_fingerprint(record)
 
         validated = StrategyRecordModel.model_validate(record.to_dict()).model_dump()
         await self.redis.cache_set(self._key(record.id), validated, ttl_sec=ttl_sec)

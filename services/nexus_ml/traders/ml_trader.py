@@ -77,7 +77,9 @@ class MLTrader(BaseModelTrader):
     def __init__(
         self,
         model_dir: str | Path = "./models_store/traders",
-        confidence_threshold: float = 0.55,
+        # FIX (2026-11-27): lowered 0.55 -> 0.50 so signals with confidence
+        # ~0.54 are no longer discarded as NO_TRADE on XAUUSD.
+        confidence_threshold: float = 0.50,
     ) -> None:
         super().__init__("ml", "XGB_LGBM_SLTP", model_dir)
         self.confidence_threshold = confidence_threshold

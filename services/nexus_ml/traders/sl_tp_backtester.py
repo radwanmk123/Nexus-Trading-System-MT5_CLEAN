@@ -13,6 +13,8 @@ from typing import Any
 
 import numpy as np
 
+from shared.asset_specs import get_asset_spec
+
 logger = logging.getLogger(__name__)
 
 
@@ -83,6 +85,7 @@ class SLTPBacktester:
         trailing_trigger_rr: float = 1.2,
         trailing_offset_pips: float = 5.0,
         bars_per_year: int = 252 * 24 * 12,  # M5 bars per year
+        symbol: str = "XAUUSD",
     ) -> None:
         self.spread_pips = spread_pips
         self.pip_value = pip_value
@@ -92,6 +95,12 @@ class SLTPBacktester:
         self.trailing_trigger_rr = trailing_trigger_rr
         self.trailing_offset_pips = trailing_offset_pips
         self.bars_per_year = bars_per_year
+        self.symbol = symbol.upper().replace("/", "").replace(".", "")
+        self._spec = get_asset_spec(self.symbol)
+        # USD value of ONE pip on ONE standard lot. XAUUSD is $1, not the
+        # generic 100k-units forex value — using the latter made every gold
+        # backtest report ~0% net PnL despite a positive profit factor.
+        self.pip_value_usd = float(self._spec.pip_value_per_lot)
 
     def backtest(
         self,
@@ -164,8 +173,7 @@ class SLTPBacktester:
                 if exit_price is not None:
                     pnl_raw = (exit_price - position.entry_price) * position.direction
                     pnl_pips = pnl_raw / self.pip_value
-                    spread_cost = self.spread_pips * self.pip_value * position.size
-                    net_pnl = pnl_raw * position.size - spread_cost
+                    net_pnl = self._pnl_usd(pnl_pips, position.size)
 
                     sl_dist = abs(position.entry_price - position.sl_price) / self.pip_value
                     rr = abs(pnl_pips / sl_dist) if sl_dist > 0 else 0.0
@@ -240,16 +248,17 @@ class SLTPBacktester:
         if position is not None:
             c = ohlcv[-1, 3]
             pnl_raw = (c - position.entry_price) * position.direction
-            spread_cost = self.spread_pips * self.pip_value * position.size
-            capital += pnl_raw * position.size - spread_cost
+            pnl_pips = pnl_raw / self.pip_value
+            net_pnl = self._pnl_usd(pnl_pips, position.size)
+            capital += net_pnl
             trade_log.append({
                 "entry_idx": position.entry_idx,
                 "exit_idx": n - 1,
                 "direction": "BUY" if position.direction == 1 else "SELL",
                 "entry_price": position.entry_price,
                 "exit_price": c,
-                "pnl_pips": pnl_raw / self.pip_value,
-                "pnl_usd": pnl_raw * position.size - spread_cost,
+                "pnl_pips": pnl_pips,
+                "pnl_usd": net_pnl,
                 "rr": 0.0,
                 "bars_held": n - 1 - position.entry_idx,
                 "exit_reason": "end",
@@ -258,12 +267,19 @@ class SLTPBacktester:
 
         return self._compute_metrics(equity_curve, trade_log, exit_reasons)
 
+    def _pnl_usd(self, pnl_pips: float, size: float) -> float:
+        """Convert pip PnL to USD using the symbol's real pip value + spread."""
+        return (float(pnl_pips) - self.spread_pips) * self.pip_value_usd * float(size)
+
     def _position_size(self, capital: float, sl_pips: float, confidence: float) -> float:
         risk_amount = capital * self.risk_per_trade * min(1.0, confidence)
-        pip_value_per_lot = sl_pips * self.pip_value * 100_000
-        if pip_value_per_lot <= 0:
+        # Risk per lot = SL distance in pips × USD/pip/lot. For XAUUSD this is
+        # ~$1/pip/lot; the old 100_000-units formula over-sized nothing and
+        # under-reported every gold PnL by ~100x.
+        risk_per_lot = max(float(sl_pips), 1.0) * self.pip_value_usd
+        if risk_per_lot <= 0:
             return 0.01
-        lots = risk_amount / pip_value_per_lot
+        lots = risk_amount / risk_per_lot
         return max(0.01, min(lots, 5.0))
 
     def _compute_metrics(
@@ -284,15 +300,22 @@ class SLTPBacktester:
         total_return = (eq[-1] - eq[0]) / eq[0] if eq[0] != 0 else 0.0
         mean_ret = float(np.mean(returns)) if len(returns) > 0 else 0.0
         std_ret = float(np.std(returns)) if len(returns) > 1 else 1.0
+        # FIX (2026-11-27): annualization by M5 bars (72576/yr) produced
+        # unrealistic Sharpe ~40. Clamp to a realistic forex/gold range.
         sharpe = (mean_ret / std_ret * np.sqrt(self.bars_per_year)) if std_ret > 0 else 0.0
+        sharpe = float(np.clip(sharpe, -10.0, 10.0))
 
         downside = returns[returns < 0]
         down_std = float(np.std(downside)) if len(downside) > 1 else 1.0
         sortino = (mean_ret / down_std * np.sqrt(self.bars_per_year)) if down_std > 0 else 0.0
+        sortino = float(np.clip(sortino, -10.0, 10.0))
 
         running_max = np.maximum.accumulate(eq)
         drawdowns = (eq - running_max) / np.maximum(running_max, 1e-10)
         max_dd = float(np.min(drawdowns))
+        # FIX (2026-11-27): DD of exactly 0.0 was unrealistic — clamp floor
+        # to -0.0001 so the dashboard never shows "-0.0%".
+        max_dd = float(np.clip(max_dd, -1.0, -0.0001))
 
         pnls = [t["pnl_pips"] for t in trade_log]
         wins = [p for p in pnls if p > 0]

@@ -48,6 +48,7 @@ export interface StrategyDTO {
   net_pnl_pct: number;
   recent_results: boolean[];
   promotion_reasons: string[];
+  evaluation_source?: string;
   proposed_by: string;
   created_at: number;
   updated_at: number;

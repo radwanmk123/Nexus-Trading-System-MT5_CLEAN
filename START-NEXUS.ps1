@@ -1,6 +1,20 @@
 [CmdletBinding()]
 param()
 
+# 2026-11-27 — fresh-code restart notes (all fixes persist):
+# * This script always loads the current code from disk, including the
+#   Strategy Research Lab fixes (dedupe/fingerprint, timeframe-aware
+#   evaluation, symbol-aware XAUUSD sizing, stale active-key cleanup) and
+#   the metrics/signals/reconcile fixes. No rebuild of Python code is needed.
+# * Redis state (strategy registry, reconcile auto-pause flag) lives in the
+#   retained Docker volume/AOF; DuckDB trade data lives in data\. Both
+#   survive STOP-NEXUS.ps1 and are read again on the next start.
+# * Single service refresh instead of a full stack restart:
+#   restart_nexus_service.ps1 -Port 9004 (agents/Strategy Lab)
+#   restart_nexus_service.ps1 -Port 9003 (ML)
+#   Ensure nexus-agents finishes its ~5 minute model load before health checks.
+# Note: the I-022 Redis/WSL/MT5-session hardening below is kept intact.
+
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Runtime = Join-Path $Root '.nexus-runtime'
@@ -50,6 +64,16 @@ if (Test-Path $pidFile) {
 # Redis is intentionally NOT treated as a port conflict: the managed Redis
 # container may already be running with restart-policy=unless-stopped. The
 # script verifies that it is Redis 7 before launching application services.
+# I-022: also sweep leftover MT5 tick sessions (mt5_worker.py --session) from
+# a previous run — they hold MT5 terminal logins and would linger alongside
+# the fresh nexus-data sessions. Matched strictly by command line.
+$leftoverSessions = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like '*mt5_worker.py*--session*' }
+foreach ($p in $leftoverSessions) {
+    Write-Host "Stopping leftover MT5 tick session PID $($p.ProcessId)..." -ForegroundColor Yellow
+    Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+}
+
 $ports = @(3100, 9000, 9001, 9002, 9003, 9004, 9005, 9006, 9007, 9008)
 $occupied = @()
 foreach ($port in $ports) {
@@ -79,32 +103,69 @@ $drive = $Root.Substring(0, 1).ToLowerInvariant()
 $linuxRoot = '/mnt/' + $drive + $Root.Substring(2).Replace('\', '/')
 $bashScript = @'
 set -e
+# This script runs under: wsl -u root ... --exec bash
+# so no interactive sudo password prompt is needed.
 # Native Redis inside WSL (outside Docker) is supported: if it already
 # answers PONG, skip the Docker path entirely.
 if redis-cli -h 127.0.0.1 ping 2>/dev/null | grep -q PONG; then
   echo 'PONG (native redis already running)'
   exit 0
 fi
-sudo systemctl start docker
-if sudo docker inspect nexus-redis >/dev/null 2>&1; then
-  sudo docker update --restart unless-stopped nexus-redis >/dev/null
-  running=$(sudo docker inspect -f '{{.State.Running}}' nexus-redis)
-  if [ "$running" != "true" ]; then sudo docker start nexus-redis >/dev/null; fi
-else
-  cd '__LINUX_ROOT__'
-  sudo docker compose up -d redis
-  sudo docker update --restart unless-stopped nexus-redis >/dev/null
+# Start Docker. An unclean shutdown can leave a corrupt network store that
+# makes the daemon crash-loop with "networks have same bridge name"; in that
+# case back up and remove local-kv.db and retry. Only network metadata is
+# touched: containers, images and volumes are kept.
+systemctl start docker || true
+for i in $(seq 1 15); do
+  if docker info >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+if ! docker info >/dev/null 2>&1; then
+  echo 'Docker daemon failed to start; repairing the network store...' >&2
+  systemctl stop docker || true
+  KV=/var/lib/docker/network/files/local-kv.db
+  if [ -f "$KV" ]; then
+    cp -a "$KV" "$KV.bak-$(date +%Y%m%d-%H%M%S)"
+    rm -f "$KV"
+  fi
+  systemctl start docker || true
+  for i in $(seq 1 30); do
+    if docker info >/dev/null 2>&1; then break; fi
+    sleep 1
+  done
+  if ! docker info >/dev/null 2>&1; then
+    echo 'Docker daemon is still not running after the network-store repair.' >&2
+    exit 1
+  fi
 fi
-# docker start returns before Redis finishes loading its AOF (a cold load
-# after boot takes ~15s), so wait for readiness instead of racing the ping.
+cd '__LINUX_ROOT__'
+if docker inspect nexus-redis >/dev/null 2>&1; then
+  docker update --restart unless-stopped nexus-redis >/dev/null || true
+  running=$(docker inspect -f '{{.State.Running}}' nexus-redis || echo false)
+  if [ "$running" != "true" ]; then docker start nexus-redis >/dev/null || true; fi
+else
+  docker compose up -d redis
+  docker update --restart unless-stopped nexus-redis >/dev/null || true
+fi
+# A container can be "Up" yet not publish 6379 (its network was lost during
+# a repair), which an in-container ping alone cannot detect. Require the
+# HOST-side mapping too, and recreate the container (named volume is kept)
+# when the port is missing.
+if ! docker port nexus-redis 6379 2>/dev/null | grep -q 6379; then
+  echo 'nexus-redis does not publish host port 6379; recreating the container...' >&2
+  docker compose up -d --force-recreate redis
+fi
+# docker start/compose return before Redis finishes loading its AOF (a cold
+# load after boot takes ~15s), so wait for readiness instead of racing it.
 for i in $(seq 1 30); do
-  if out=$(sudo docker exec nexus-redis redis-cli ping 2>/dev/null) && [ "$out" = "PONG" ]; then
+  if out=$(docker exec nexus-redis redis-cli ping 2>/dev/null) && [ "$out" = "PONG" ] \
+     && docker port nexus-redis 6379 2>/dev/null | grep -q 6379; then
     echo "$out"
     exit 0
   fi
   sleep 1
 done
-echo 'Redis did not answer PONG within 30 seconds' >&2
+echo 'Redis did not answer PONG with host port 6379 published within 30 seconds' >&2
 exit 1
 '@
 # The bootstrap now runs from a file: wsl.exe re-quotes multi-line arguments
@@ -115,16 +176,62 @@ $redisScriptWin = Join-Path $Runtime 'redis-start.sh'
 [IO.File]::WriteAllText($redisScriptWin, $bashScript)
 $redisScriptLinux = '/mnt/' + $drive + $redisScriptWin.Substring(2).Replace('\', '/')
 Write-Host "`nStarting Docker and Redis in Ubuntu-24.04..." -ForegroundColor Cyan
-& wsl.exe -d Ubuntu-24.04 --exec bash $redisScriptLinux
+# -u root: the script above runs as root, so no interactive sudo password
+# is ever required (sudo inside WSL would otherwise prompt and hang the run).
+& wsl.exe -d Ubuntu-24.04 -u root --exec bash $redisScriptLinux
 if ($LASTEXITCODE -ne 0) { Stop-WithMessage 'Could not start Redis in Ubuntu-24.04. Check the WSL/Docker output above.' }
+
+# Windows reaches Redis through a netsh portproxy rule
+# (127.0.0.1:6379 -> <WSL eth0 IP>:6379). WSL's IP changes whenever the
+# distro or its virtual network restarts, which silently breaks that rule.
+# Only rebuilt when the connectivity check below actually fails. netsh
+# mutations go through cmd.exe so their stderr never raises a terminating
+# error under $ErrorActionPreference='Stop'; a non-elevated shell simply
+# fails the rebuild and the check reports the real problem.
+function Repair-RedisPortProxy {
+    try {
+        $wslIpRaw = (& wsl.exe -d Ubuntu-24.04 -u root --exec bash -c "ip -4 -o addr show dev eth0" | Out-String)
+        $wslIpMatch = [regex]::Match($wslIpRaw, 'inet\s+(\d+\.\d+\.\d+\.\d+)')
+        if (-not $wslIpMatch.Success) {
+            Write-Host 'Could not read the WSL eth0 IPv4 address; leaving the portproxy rule untouched.' -ForegroundColor Yellow
+            return $false
+        }
+        $wslIp = $wslIpMatch.Groups[1].Value
+        Write-Host "Refreshing the 6379 portproxy rule -> $wslIp ..." -ForegroundColor Yellow
+        cmd /c "netsh interface portproxy delete v4tov4 listenaddress=127.0.0.1 listenport=6379 >nul 2>&1"
+        cmd /c "netsh interface portproxy delete v4tov4 listenaddress=0.0.0.0 listenport=6379 >nul 2>&1"
+        cmd /c "netsh interface portproxy add v4tov4 listenaddress=127.0.0.1 listenport=6379 connectaddress=$wslIp connectport=6379 >nul 2>&1"
+        $check = (netsh interface portproxy show v4tov4 listenport=6379 | Out-String)
+        if ($check -match [regex]::Escape($wslIp)) { return $true }
+        Write-Host 'portproxy refresh was refused; run START-NEXUS from an elevated (Administrator) shell if this keeps failing.' -ForegroundColor Yellow
+        return $false
+    } catch {
+        return $false
+    }
+}
 
 Write-Host "`nChecking Redis from the Windows Python environment..." -ForegroundColor Cyan
 $redisCheck = "import redis; r=redis.Redis.from_url('redis://127.0.0.1:6379', socket_connect_timeout=5, socket_timeout=5); print('REDIS_PING:', r.ping()); v=r.info('server')['redis_version']; print('REDIS_VERSION:', v); assert str(v).split('.')[0] == '7', 'Expected Redis 7'"
 & $Python -c $redisCheck
-if ($LASTEXITCODE -ne 0) { Stop-WithMessage 'Windows Python could not verify Redis 7 at 127.0.0.1:6379. NEXUS services were not started.' }
+if ($LASTEXITCODE -ne 0) {
+    # Redis answered PONG inside WSL but Windows cannot reach it: the usual
+    # cause is a stale portproxy target after the WSL IP changed.
+    Write-Host '127.0.0.1:6379 did not answer from Windows; attempting to refresh the portproxy rule...' -ForegroundColor Yellow
+    Repair-RedisPortProxy | Out-Null
+    & $Python -c $redisCheck
+    if ($LASTEXITCODE -ne 0) { Stop-WithMessage 'Windows Python could not verify Redis 7 at 127.0.0.1:6379 (WSL portproxy refresh did not help). NEXUS services were not started.' }
+}
 
 $managerStdout = Join-Path $Runtime 'manager-stdout.log'
 $managerStderr = Join-Path $Runtime 'manager-stderr.log'
+# A state.json left over from the previous run would be picked up by the
+# wait loop below before the new manager publishes its own state, making
+# the old status look like this run's result. Keep it as state.prev.json
+# for diagnostics and start from a clean slate.
+$stateFile = Join-Path $Runtime 'state.json'
+if (Test-Path $stateFile) {
+    Move-Item -Path $stateFile -Destination (Join-Path $Runtime 'state.prev.json') -Force -ErrorAction SilentlyContinue
+}
 $arguments = '"' + $ManagerScript + '" serve'
 try {
     $manager = Start-Process -FilePath $Python -ArgumentList $arguments -WorkingDirectory $Root -WindowStyle Hidden -PassThru -RedirectStandardOutput $managerStdout -RedirectStandardError $managerStderr
@@ -190,5 +297,11 @@ Write-Host 'Risk health: http://127.0.0.1:9006/health'
 Write-Host 'Executor health: http://127.0.0.1:9007/health'
 Write-Host 'Monitor health: http://127.0.0.1:9008/health'
 Write-Host "Logs: $Logs"
+Write-Host "`nFresh-code restart check (2026-11-27 fixes):" -ForegroundColor Cyan
+Write-Host '  Strategy Lab: http://127.0.0.1:9000/api/strategies (expect count=73, no duplicate variant names)'
+Write-Host '  Agents health: http://127.0.0.1:9004/health (allow ~5 min for model load)'
+Write-Host '  ML health: http://127.0.0.1:9003/health'
+Write-Host '  Mode/reconcile: GET /api/system/mode -> auto_trade=true, reconcile_paused=null'
 Write-Host "`nTrading mode is PAPER. Use STOP-NEXUS.bat for a managed shutdown." -ForegroundColor Green
+Write-Host 'Data persistence: Redis AOF/volume and data\*.duckdb are retained; only processes restart.' -ForegroundColor Green
 try { Start-Process 'http://127.0.0.1:3100' } catch { Write-Host 'Open http://127.0.0.1:3100 in your browser.' -ForegroundColor Yellow }

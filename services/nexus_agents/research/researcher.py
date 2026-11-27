@@ -38,6 +38,9 @@ from .registry import (
     StrategyRecord,
     StrategyRegistry,
     default_seed_strategies,
+    normalize_description,
+    normalize_name,
+    strategy_fingerprint,
 )
 
 logger = structlog.get_logger(__name__)
@@ -362,12 +365,15 @@ class StrategyResearcher:
                 alt_tfs = ["M5", "M15", "H1"]
                 current_tf = (rec.timeframes or ["M15"])[0]
                 new_tf = next((t for t in alt_tfs if t != current_tf), "M15")
+                # FIX: update the SAME strategy record with the alternate TF.
+                # The old code minted a new id and appended "(opt Mx)" every
+                # cycle, producing hundreds of identical strategies.
                 variant = StrategyRecord(
-                    id=self.registry.new_id(),
-                    name=f"{rec.name} (opt {new_tf})"[:80],
+                    id=rec.id,
+                    name=normalize_name(rec.name)[:80],
                     short_name=(rec.short_name or rec.name)[:24],
                     type=rec.type,
-                    description=f"[{_regime_key(regime)} optimised] {rec.description}"[:320],
+                    description=normalize_description(rec.description)[:320],
                     pairs=rec.pairs or [market_ctx.get("symbol", "XAUUSD")],
                     timeframes=[new_tf] + [t for t in (rec.timeframes or []) if t != new_tf][:2],
                     agents=rec.agents,
@@ -376,7 +382,8 @@ class StrategyResearcher:
                     color=rec.color,
                     status="investigating",
                     proposed_by=self.proposer_agent_id,
-                    created_at=time.time(),
+                    created_at=rec.created_at or time.time(),
+                    fingerprint=rec.fingerprint or strategy_fingerprint(rec),
                 )
                 saved = await self._evaluate_and_save(variant)
                 if saved and saved.status == "active":
@@ -446,6 +453,12 @@ class StrategyResearcher:
         """Find the best active strategy and publish it so agents can use it."""
         active = await self.registry.list(status="active")
         if not active:
+            # FIX: never leave a stale strategy in the live arbitrator cache.
+            # A7 reads this key on every verdict; without deletion it could
+            # keep boosting an old strategy for up to the 1h TTL.
+            await self.redis.cache_delete(
+                ACTIVE_STRATEGY_KEY.format(symbol=symbol),
+            )
             return
 
         # Sort by profit_factor * sharpe (composite score)
@@ -477,12 +490,27 @@ class StrategyResearcher:
     # ── Internals ──────────────────────────────────────────────────────────
 
     async def _evaluate_and_save(self, rec: StrategyRecord) -> StrategyRecord | None:
+        # Collapse duplicate proposals into the existing strategy idea before
+        # spending CPU on a backtest. This is the final guard against the
+        # "(opt M5) (opt M15) ..." duplicates seen in the registry.
+        try:
+            existing = await self.registry.find_by_fingerprint(rec)
+            if existing is not None:
+                rec.id = existing.id
+                rec.created_at = existing.created_at or rec.created_at
+        except Exception:
+            await logger.awarning("research.dedupe_lookup_failed", id=rec.id)
+
+        rec.name = normalize_name(rec.name)[:80]
+        rec.description = normalize_description(rec.description)[:320]
+
         try:
             metrics = await self.evaluator.evaluate(rec)
         except Exception:
             await logger.aexception("research.eval_failed", id=rec.id)
             return None
 
+        rec.evaluation_source = metrics.source
         rec.win_rate = metrics.win_rate
         rec.profit_factor = metrics.profit_factor
         rec.sharpe = metrics.sharpe
@@ -494,6 +522,7 @@ class StrategyResearcher:
             rec.recent_results = metrics.recent_results
         if not rec.mql5_signal_code:
             rec.mql5_signal_code = _default_mql5_for(rec)
+        rec.fingerprint = strategy_fingerprint(rec)
 
         return await self.registry.evaluate_and_promote(rec)
 
@@ -791,16 +820,14 @@ class StrategyResearcher:
         self, spec: dict[str, Any], context: dict[str, Any] | None = None,
     ) -> StrategyRecord:
         ctx = context or {}
-        name = str(spec.get("name", "")).strip() or f"Strategy {self.registry.new_id()}"
+        name = normalize_name(
+            str(spec.get("name", "")).strip() or f"Strategy {self.registry.new_id()}",
+        )[:80]
         short = str(spec.get("short_name") or name)[:24]
         ttype = str(spec.get("type") or "Trend Following")
-        desc = str(spec.get("description") or "")[:320]
-
-        # Append regime info to description if available
-        regime_fit = spec.get("regime_fit", ctx.get("vol_regime", ""))
-        htf_align = spec.get("htf_alignment", "neutral")
-        if regime_fit and regime_fit not in desc.lower():
-            desc = f"[{regime_fit.upper()} regime, {htf_align}] {desc}"[:320]
+        # Regime/optimisation tags are metadata, not part of the strategy text.
+        # Keeping them out of the name/description prevents duplicate growth.
+        desc = normalize_description(spec.get("description", ""))[:320]
 
         pairs = [p.upper().replace("/", "") for p in spec.get("pairs", []) if p][:6]
         pairs = pairs or [ctx.get("symbol", "XAUUSD")]
@@ -825,6 +852,7 @@ class StrategyResearcher:
             proposed_by=self.proposer_agent_id,
             created_at=time.time(),
         )
+        rec.fingerprint = strategy_fingerprint(rec)
         rec.mql5_signal_code = _default_mql5_for(rec)
         return rec
 

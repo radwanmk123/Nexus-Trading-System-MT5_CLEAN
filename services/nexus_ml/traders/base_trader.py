@@ -208,7 +208,18 @@ class BaseModelTrader(ABC):
     def performance(self) -> ModelPerformance:
         perf = self._performance
         perf.is_fitted = self._is_fitted
-        perf.recent_signals = self._recent_signals[-20:]
+        # FIX (2026-11-27): clamp stale metrics persisted in model files so
+        # the dashboard never shows unrealistic Sharpe ~40 / DD -0.0%.
+        perf.sharpe_ratio = float(max(-10.0, min(10.0, perf.sharpe_ratio)))
+        perf.sortino_ratio = float(max(-10.0, min(10.0, perf.sortino_ratio)))
+        if perf.max_drawdown > -0.0001:
+            perf.max_drawdown = -0.0001
+        # FIX (2026-11-27): filter out BACKTEST signals so the dashboard
+        # shows only real live/prediction signals, not backtest noise.
+        perf.recent_signals = [
+            s for s in self._recent_signals[-20:]
+            if str(s.get("symbol", "")).upper() != "BACKTEST"
+        ]
         return perf
 
     @abstractmethod

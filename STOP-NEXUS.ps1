@@ -1,6 +1,14 @@
 [CmdletBinding()]
 param()
 
+# 2026-11-27 — persistence note:
+# This managed stop terminates processes only. It deliberately keeps the
+# Redis Docker volume/AOF (strategy registry, active-strategy keys,
+# reconcile flags) and the DuckDB files under data\. The next START-NEXUS
+# reloads all 2026-11-27 code fixes from disk and reuses that same state.
+# Do not delete the Redis volume or data\* backups if persistence is needed.
+# Note: the I-022 MT5-session / Redis hardening below is kept intact.
+
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Runtime = Join-Path $Root '.nexus-runtime'
@@ -59,16 +67,42 @@ if (-not $stopped) {
 Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
 Write-Host 'All nine NEXUS services and Dashboard manager have stopped.' -ForegroundColor Green
 
+# I-022: the persistent tick sessions are mt5_worker.py --session child
+# processes of nexus-data. They are grandchildren of the manager, so the
+# managed shutdown can leave them alive holding MT5 terminal logins. Sweep
+# any leftovers ONLY by their unique command line — never a blind kill.
+$leftover = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.CommandLine -like '*mt5_worker.py*--session*' }
+if ($leftover) {
+    foreach ($p in $leftover) {
+        Write-Host "Stopping leftover MT5 tick session PID $($p.ProcessId)..." -ForegroundColor Yellow
+        Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+} else {
+    Write-Host 'No leftover MT5 tick sessions.' -ForegroundColor Green
+}
+
 # Stop only the known NEXUS Redis container. The named volume is retained.
 # The script runs from a file: passing the here-string inline made wsl.exe
 # strip the inner quotes, so bash died with a syntax error and the STOP
 # script reported exit=1 even when the application stop had succeeded.
 $bashScript = @'
 set -e
-sudo systemctl start docker
-if sudo docker inspect nexus-redis >/dev/null 2>&1; then
-  running=$(sudo docker inspect -f '{{.State.Running}}' nexus-redis)
-  if [ "$running" = "true" ]; then sudo docker stop nexus-redis; else echo "Redis container already stopped"; fi
+# Runs under: wsl -u root ... --exec bash, so no sudo password is needed.
+# If the Docker daemon is not running, the container cannot be running
+# either; do not start Docker just to stop it (that also keeps this script
+# working when sudo would otherwise prompt for a password).
+if ! command -v docker >/dev/null 2>&1; then
+  echo "docker is not installed; nothing to stop"
+  exit 0
+fi
+if ! docker info >/dev/null 2>&1; then
+  echo "Docker daemon is not running; Redis container is already down with it"
+  exit 0
+fi
+if docker inspect nexus-redis >/dev/null 2>&1; then
+  running=$(docker inspect -f '{{.State.Running}}' nexus-redis)
+  if [ "$running" = "true" ]; then docker stop nexus-redis; else echo "Redis container already stopped"; fi
 else
   echo "Redis container not found; no data was removed"
 fi
@@ -79,11 +113,12 @@ $redisScriptWin = Join-Path $Runtime 'redis-stop.sh'
 $drive = $Root.Substring(0, 1).ToLowerInvariant()
 $redisScriptLinux = '/mnt/' + $drive + $redisScriptWin.Substring(2).Replace('\', '/')
 Write-Host "`nStopping the NEXUS Redis container (persistent volume is retained)..." -ForegroundColor Cyan
-& wsl.exe -d Ubuntu-24.04 --exec bash $redisScriptLinux
+& wsl.exe -d Ubuntu-24.04 -u root --exec bash $redisScriptLinux
 if ($LASTEXITCODE -ne 0) {
     Write-Host 'Application processes stopped, but the Redis stop command reported an issue. Check WSL output.' -ForegroundColor Yellow
     exit 1
 }
 
 Write-Host "`nNEXUS stopped. Redis AOF/RDB and Docker volume were not deleted." -ForegroundColor Green
-Write-Host 'To start again, double-click START-NEXUS.bat.' -ForegroundColor Green
+Write-Host 'Strategy registry, reconcile flags and DuckDB trade data are intact for the next start.' -ForegroundColor Green
+Write-Host 'To start again, double-click START-NEXUS.bat (fresh code is loaded from disk).' -ForegroundColor Green
