@@ -299,7 +299,8 @@ tests/test_agents/test_signal_dedupe_and_metrics_flag.py
 ```
 
 - **الاسم:** `fix(traders): report live account metrics from executed trades`
-- **Hash:** يُضاف في commit توثيقي لاحق (لا يمكن للـ commit أن يحتوي hash نفسه).
+- **Hash:** `2cc2cb381d13cc1dc2724ee4904a962cea13f414`
+  (أُضيف في commit توثيقي لاحق؛ لا يمكن للـ commit أن يحتوي hash نفسه).
 
 ملاحظة شفافة: العمل السابق غير المرتبط في `services/nexus_ml/traders_api.py`
 (D-05/_json_safe/training snapshot…) بقي **غير مُضاف**، وكذلك
