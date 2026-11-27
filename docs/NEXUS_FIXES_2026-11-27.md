@@ -37,11 +37,30 @@
   تم تعديل 5 قيم `trades.pnl_usd` لتطابق MT5.
 - النتيجة: `stored_net_pnl=666.77`، `diff=0.0`، `ok=true`.
 - `/api/system/mode` → `mode=paper`، `auto_trade=true`، `reconcile_paused=null`.
-- السجل غير المطابق الوحيد `{position_id:45582425, status:"missing_in_mt5",
-  stored:-291.93}` مُبقى كما هو وموثّق؛ لا يمنع التداول.
 - لم يُحذف `nexus:reconcile:auto_paused`؛ القيمة الآن `null` بشكل صحيح.
 - نسخة احتياطية قبل التعديل:
   `data\backups\nexus_reconcile_fix_20261127_215610.duckdb`.
+
+### سبب وحل تنبيه `missing_in_mt5`
+
+- كان التقرير يعرض `{position_id:45582425, status:"missing_in_mt5",
+  stored:-291.93}`. السبب ليس خسارة مفقودة، بل أن الصفقة مسجّلة في `trades`
+  برمز الوسيط **`XAUUSDs`** بينما journal الصفقات كان قد جُلب لـ **`XAUUSD`**
+  فقط عبر `/api/data/journal/XAUUSD?days=N`. لذلك لم يجد
+  `get_reconcile_snapshot()` صفقتَي MT5 (IN/OUT) لهذا الـ position_id.
+- الحل الفوري: جلب الـ journal للرمز الفعلي
+  `GET /api/data/journal/XAUUSDs?days=90` → 16 deals، من ضمنها
+  `profit=-300.3` و`swap=8.37` = `-291.93`، أي مطابقة تامة للقيمة المخزّنة.
+  بعد إعادة الـ reconcile: **`mismatches=[]`** مع بقاء `diff=0.0`, `ok=true`.
+- الحل الدائم في الكود (منع تكرار المشكلة مع أي رمز/alias آخر):
+  - `services/nexus_data/duckdb_store.py`: إضافة `get_traded_symbols()`
+    تُرجع كل الرموز التي لها صفقات مغلقة.
+  - `services/nexus_data/main.py`: `_ensure_journal_for_traded_symbols()`
+    تُحدّث journal MT5 لكل رمز قبل كل reconcile، مرة كل ساعة لكل رمز
+    (`NEXUS_JOURNAL_SYNC_TTL_SEC`) مع lock وقمع آمن للأخطاء؛ تُستدعى من
+    `_reconcile_now()`.
+- لم يُحذف أي سجل، ولم تُعطّل أي flags؛ التنبيه اختفى لأن مصدره (journal
+  ناقص) اكتمل من MT5.
 
 ## 3) إصلاحات Strategy Research Lab
 
@@ -148,5 +167,19 @@ STOP-NEXUS.ps1
 STOP-NEXUS.bat
 ```
 
-عنوان الـ commit:
+عنوان الـ commit الأول:
 `fix(strategy-lab): stabilize research lab metrics and dedupe registry`
+
+### commit متابعة لحل `missing_in_mt5` نهائياً
+
+```
+services/nexus_data/duckdb_store.py
+services/nexus_data/main.py
+docs/NEXUS_FIXES_2026-11-27.md   (تحديث التوثيق)
+```
+
+عنوانه:
+`fix(reconcile): auto-sync MT5 journal for every traded symbol`
+
+بعد هذا الإصلاح، `GET /api/system/reconcile` → `mismatches=[]`, `diff=0.0`,
+`ok=true`، و`auto_trade=true` دون أي تجاوز لشروط الأمان.

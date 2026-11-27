@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -40,6 +41,16 @@ log = structlog.get_logger("nexus_data")
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 DUCKDB_PATH = os.getenv("DUCKDB_PATH", "./data/nexus.duckdb")
+# D-03: baseline for reconcile() — MT5.balance − initial − Σ(trades.pnl).
+INITIAL_BALANCE = float(os.getenv("NEXUS_INITIAL_BALANCE", "100000.0"))
+RECONCILE_INTERVAL_SEC = int(os.getenv("NEXUS_RECONCILE_INTERVAL_SEC", "3600"))
+RECONCILE_AFTER_CLOSE_MIN_SEC = 60
+# D-03: MT5 deal journal must be fresh for EVERY traded symbol, not just the
+# primary one. XAUUSDs vs XAUUSD produced a false "missing_in_mt5" warning.
+JOURNAL_SYNC_TTL_SEC = int(os.getenv("NEXUS_JOURNAL_SYNC_TTL_SEC", "3600"))
+JOURNAL_SYNC_DAYS = int(os.getenv("NEXUS_JOURNAL_SYNC_DAYS", "90"))
+_journal_last_sync: dict[str, float] = {}
+_journal_sync_lock = asyncio.Lock()
 
 MT5_LOGIN = int(os.getenv("MT5_LOGIN", "0"))
 MT5_PASSWORD = os.getenv("MT5_PASSWORD", "")
@@ -97,6 +108,27 @@ def _base_price(symbol: str) -> float:
     return 1.08
 
 
+def _logical_symbol(symbol: str) -> str:
+    """Map a broker symbol (e.g. XAUUSDs) back to the logical stream symbol.
+
+    Cache/stream keys use the logical name from STREAM_SYMBOLS (alias KEY),
+    while API endpoints uppercase URL symbols; an alias VALUE (XAUUSDs)
+    uppercased (XAUUSDS) must map back to its KEY (XAUUSD) or cache reads
+    always miss.
+    """
+    try:
+        from .mt5_connector import parse_mt5_symbol_aliases
+        aliases = parse_mt5_symbol_aliases()
+    except Exception:
+        return symbol
+    if symbol in aliases:
+        return symbol
+    for k, v in aliases.items():
+        if v.upper() == symbol:
+            return k
+    return symbol
+
+
 def _synthetic_tick(symbol: str) -> Tick:
     now = datetime.now(timezone.utc)
     seed = sum(ord(c) for c in symbol)
@@ -144,8 +176,14 @@ def _synthetic_ohlcv(symbol: str, timeframe: str, limit: int) -> list[OHLCV]:
 
 # ── Tick ingestion callback ──────────────────────────────────────────────────
 
+_TICK_INGEST_N = 0  # diag: ingest counter
+
 async def _on_tick(tick: Tick) -> None:
     """Fan-out every incoming tick to cache, DuckDB, and Redis Stream."""
+    global _TICK_INGEST_N
+    _TICK_INGEST_N += 1
+    if _TICK_INGEST_N == 1 or _TICK_INGEST_N % 100 == 0:
+        await log.ainfo("tick.ingest", symbol=tick.symbol, bid=tick.bid, n=_TICK_INGEST_N)
     try:
         await asyncio.gather(
             tick_cache.cache_tick(tick),
@@ -212,6 +250,14 @@ async def _trade_close_consumer() -> None:
                         pnl_usd = float(raw.get("pnl_usd", 0))
                         rr_ratio = float(raw.get("rr_ratio", 0))
                         reason = raw.get("reason", "")
+                        # D-01/D-02: real MT5 deal fields (0/empty = unknown).
+                        volume = float(raw.get("volume", 0) or 0)
+                        commission = float(raw.get("commission", 0) or 0)
+                        swap = float(raw.get("swap", 0) or 0)
+                        deal_ticket = int(raw.get("deal_ticket", 0) or 0) or None
+                        position_id = int(raw.get("position_id", 0) or 0) or None
+                        magic = int(raw.get("magic", 0) or 0) or None
+                        comment = str(raw.get("comment", "") or "")
 
                         if not symbol:
                             await redis_client.r.xack(STREAM, CONSUMER_GROUP, msg_id)
@@ -272,6 +318,13 @@ async def _trade_close_consumer() -> None:
                             opened_at=opened_at,
                             closed_at=closed_at,
                             strategy=strategy,
+                            volume=volume,
+                            commission=commission,
+                            swap=swap,
+                            deal_ticket=deal_ticket,
+                            position_id=position_id,
+                            magic=magic,
+                            comment=comment,
                         )
                         await log.ainfo(
                             "trade_consumer.persisted",
@@ -280,6 +333,8 @@ async def _trade_close_consumer() -> None:
                             side=side,
                             pnl_usd=pnl_usd,
                         )
+                        # D-03: reconcile shortly after every close (throttled).
+                        asyncio.create_task(_reconcile_after_close())
                     except Exception:
                         await log.aexception("trade_consumer.process_error", msg_id=msg_id)
                     finally:
@@ -439,6 +494,8 @@ async def _economic_events_loop() -> None:
                     await log.ainfo(
                         "economic_events_synced",
                         csv_rows=stats["csv_rows"],
+                        upserted=stats.get("upserted"),
+                        new_ids=stats.get("new_ids"),
                         table_rows=stats["table_rows"],
                         last_event=stats["last_event_utc"],
                     )
@@ -482,24 +539,41 @@ async def lifespan(app: FastAPI):
     # 3. Broker feeds in background so /health responds while MT5 connects
     async def _start_broker_feeds() -> None:
         if DEFAULT_BROKER == "mt5" and MT5_LOGIN:
-            try:
-                await mt5.connect(
-                    login=MT5_LOGIN,
-                    password=MT5_PASSWORD,
-                    server=MT5_SERVER,
-                    path=MT5_PATH,
-                )
-                task = asyncio.create_task(
-                    mt5.stream_ticks(STREAM_SYMBOLS, _on_tick)
-                )
-                _streaming_tasks.append(task)
+            # FIX (2026-11-23): فشل connect واحد عند الإقلاع كان يترك الناشر
+            # والتكتات معطلين مدى حياة العملية (لا إعادة محاولة). الآن: 10 محاولات
+            # × 10 ثوان، والناشر يُطلق دائمًا — منطق إعادة الاتصال داخله يعيد
+            # بناء الاتصال عند 3 إخفاقات متتالية حتى لو فشل المبدئي.
+            connected = False
+            for attempt in range(1, 11):
+                try:
+                    await mt5.connect(
+                        login=MT5_LOGIN,
+                        password=MT5_PASSWORD,
+                        server=MT5_SERVER,
+                        path=MT5_PATH,
+                    )
+                    connected = True
+                    break
+                except Exception:
+                    await log.awarning("startup.mt5_retry", attempt=attempt)
+                    await asyncio.sleep(10)
+            if connected:
+                try:
+                    task = asyncio.create_task(
+                        mt5.stream_ticks(STREAM_SYMBOLS, _on_tick)
+                    )
+                    _streaming_tasks.append(task)
 
-                ohlcv_task = asyncio.create_task(_ohlcv_publisher())
-                _streaming_tasks.append(ohlcv_task)
-
-                await log.ainfo("startup.mt5_streaming", symbols=STREAM_SYMBOLS)
-            except Exception:
-                await log.aexception("startup.mt5_failed")
+                    await log.ainfo("startup.mt5_streaming", symbols=STREAM_SYMBOLS)
+                except Exception:
+                    await log.aexception("startup.mt5_stream_failed")
+            else:
+                await log.awarning(
+                    "startup.mt5_degraded",
+                    hint="publisher starts anyway; it reconnects on its own",
+                )
+            ohlcv_task = asyncio.create_task(_ohlcv_publisher())
+            _streaming_tasks.append(ohlcv_task)
 
         if IBKR_HOST and os.getenv("ENABLE_IBKR", ""):
             try:
@@ -527,6 +601,8 @@ async def lifespan(app: FastAPI):
     _streaming_tasks.append(trade_task)
     feed_task = asyncio.create_task(_start_broker_feeds())
     _streaming_tasks.append(feed_task)
+    reconcile_task = asyncio.create_task(_reconcile_loop())
+    _streaming_tasks.append(reconcile_task)
     await log.ainfo("startup.trade_consumer_started")
 
     # 4. Smart import — incremental OHLCV backfill resumes from the last
@@ -589,16 +665,23 @@ app.add_middleware(
 @app.get("/api/data/economic/events")
 async def economic_events(
     hours_back: int = 720,
+    hours_ahead: int = 0,
     limit: int = 200,
 ) -> list[dict]:
-    """آخر الأحداث الاقتصادية المخزّنة (بعد وقت محدد بالساعات حتى الآن)."""
+    """الأحداث الاقتصادية المخزّنة: [now − hours_back, now + hours_ahead].
+
+    FIX (2026-11-22): كان يجلب الماضي فقط — eco_min_to_next_high الحية
+    تحتاج الأحداث المستقبلية من تقويم MT5 (الـEA يستوردها). hours_ahead=0
+    يحافظ على التوافق الخلفي.
+    """
     import datetime as _dt
     since = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=hours_back)
+    until = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=hours_ahead)
     rows = data_store._conn.execute(
         "SELECT event_id, event_name, currency, importance, time_utc, "
         "actual, forecast, previous, source FROM economic_events "
-        "WHERE time_utc >= ? ORDER BY time_utc DESC LIMIT ?",
-        [since, limit],
+        "WHERE time_utc >= ? AND time_utc <= ? ORDER BY time_utc DESC LIMIT ?",
+        [since, until, limit],
     ).fetchall()
     cols = ["event_id", "event_name", "currency", "importance", "time_utc",
             "actual", "forecast", "previous", "source"]
@@ -658,7 +741,7 @@ async def get_ticks(
     source: str = Query(default="cache", regex="^(cache|db)$"),
 ) -> list[Tick]:
     """Return the most recent ticks for *symbol*."""
-    symbol = symbol.upper().replace("/", "")
+    symbol = _logical_symbol(symbol.upper().replace("/", ""))
     if source == "cache":
         ticks = await tick_cache.get_tick_history(symbol, count)
         return ticks or []
@@ -687,7 +770,7 @@ async def get_ticks(
 @app.get("/api/data/flow/{symbol}")
 async def get_order_flow(symbol: str, bars: int = Query(default=20, ge=5, le=100)) -> dict[str, Any]:
     """Estimate bid/ask pressure from recent M1 candle direction and volume."""
-    symbol = symbol.upper().replace("/", "")
+    symbol = _logical_symbol(symbol.upper().replace("/", ""))
     bars_data = await data_store.query_ohlcv(symbol, "M1", limit=bars)
     if not bars_data:
         try:
@@ -962,6 +1045,157 @@ async def get_trades_history(
         page=page,
         page_size=page_size,
     )
+
+
+@app.post("/api/data/trades/backfill_from_journal")
+async def backfill_trades_from_journal() -> dict:
+    """D-01: INSERT missing closed trades from the execution journal
+    (MT5 deal history = truth). INSERT-only — existing rows are never
+    modified or deleted (rule #1). Idempotent: re-running adds nothing.
+    Requires /api/data/journal/{symbol} to have been reconciled first.
+    """
+    return await data_store.backfill_trades_from_journal()
+
+
+@app.post("/api/data/trades/backfill_fields_from_journal")
+async def backfill_trade_fields_from_journal() -> dict:
+    """D-02: fill EMPTY MT5 fields on existing trades rows (volume,
+    commission, swap, deal_ticket, position_id, magic, comment) from the
+    execution journal. UPDATE touches empty fields only — populated values
+    are never rewritten (rule #1). Run /api/data/journal/{symbol}?days=N
+    first. Idempotent.
+    """
+    return await data_store.backfill_trade_fields_from_journal()
+
+
+# ── D-03: reconciliation ──────────────────────────────────────────────────────
+
+_last_reconcile_ts: float = 0.0
+
+
+async def _ensure_journal_for_traded_symbols() -> None:
+    """Keep the MT5 deal journal fresh for every symbol present in trades.
+
+    The reconcile snapshot reads execution_journal_deals with no symbol
+    filter, but that journal was only populated on demand for one symbol.
+    Trades booked under broker aliases (e.g. ``XAUUSDs``) were therefore
+    reported as ``missing_in_mt5`` even though MT5 had both deals. Refresh
+    each traded symbol at most once per TTL; never block reconcile on error.
+    """
+    if DEFAULT_BROKER != "mt5":
+        return
+    async with _journal_sync_lock:
+        try:
+            symbols = await data_store.get_traded_symbols()
+        except Exception:
+            await log.aexception("reconcile.traded_symbols_failed")
+            return
+
+        await log.ainfo("reconcile.journal_symbols", symbols=symbols)
+        now = time.monotonic()
+        for symbol in symbols:
+            if now - _journal_last_sync.get(symbol, 0.0) < JOURNAL_SYNC_TTL_SEC:
+                continue
+            try:
+                if not mt5.connected:
+                    await mt5.connect(
+                        login=MT5_LOGIN, password=MT5_PASSWORD,
+                        server=MT5_SERVER, path=MT5_PATH,
+                    )
+                raw = await mt5.get_execution_history(symbol, days=JOURNAL_SYNC_DAYS)
+                from .execution_journal import reconcile_history
+                journal = reconcile_history(
+                    raw["orders"], raw["deals"], symbols={symbol},
+                )
+                await data_store.upsert_journal(
+                    "execution_journal_orders", journal["orders"], "order_ticket",
+                )
+                await data_store.upsert_journal(
+                    "execution_journal_deals", journal["deals"], "deal_ticket",
+                )
+                await data_store.upsert_journal(
+                    "execution_journal_slippage", journal["slippage"], "deal_ticket",
+                )
+                _journal_last_sync[symbol] = time.monotonic()
+                await log.ainfo("reconcile.journal_synced", symbol=symbol)
+            except Exception:
+                await log.aexception("reconcile.journal_sync_failed", symbol=symbol)
+
+
+async def _reconcile_now() -> dict[str, Any]:
+    """MT5.balance − initial − Σ(stored pnl) + per-trade mismatches.
+    Diff > $0.01 → set nexus:reconcile:auto_paused (banner + AUTO=false).
+    Reporting only — stored history is never rewritten (rule #1).
+    """
+    from shared.reconcile import compute_diff, trade_mismatches
+
+    await _ensure_journal_for_traded_symbols()
+    snap = await data_store.get_reconcile_snapshot()
+    balance: float | None = None
+    try:
+        info = await mt5.get_account_info()
+        balance = float((info or {}).get("balance", 0) or 0)
+    except Exception:
+        await log.aexception("reconcile.mt5_balance_unavailable")
+    if not balance or balance <= 0:
+        return {
+            "status": "mt5_balance_unavailable",
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    result = compute_diff(balance, INITIAL_BALANCE, snap["stored_sum"])
+    mismatches = trade_mismatches(snap["stored_map"], snap["mt5_map"])
+    result["mismatches"] = mismatches
+    result["checked_at"] = datetime.now(timezone.utc).isoformat()
+    result["initial_balance_source"] = "NEXUS_INITIAL_BALANCE"
+
+    try:
+        if result["ok"]:
+            await redis_client.r.delete("nexus:reconcile:auto_paused")
+        else:
+            await redis_client.r.set(
+                "nexus:reconcile:auto_paused",
+                f"diff={result['diff']}",
+            )
+    except Exception:
+        await log.aexception("reconcile.flag_write_failed")
+
+    await log.ainfo(
+        "reconcile.result",
+        diff=result["diff"], ok=result["ok"],
+        mismatches=len(mismatches),
+    )
+    return result
+
+
+async def _reconcile_after_close() -> None:
+    """Throttled reconcile shortly after every persisted trade close."""
+    global _last_reconcile_ts
+    now = time.monotonic()
+    if now - _last_reconcile_ts < RECONCILE_AFTER_CLOSE_MIN_SEC:
+        return
+    _last_reconcile_ts = now
+    try:
+        await _reconcile_now()
+    except Exception:
+        await log.aexception("reconcile.after_close_failed")
+
+
+async def _reconcile_loop() -> None:
+    """Hourly reconcile (D-03 directive)."""
+    await asyncio.sleep(30)
+    while True:
+        try:
+            await _reconcile_now()
+        except Exception:
+            await log.aexception("reconcile.loop_failed")
+        await asyncio.sleep(RECONCILE_INTERVAL_SEC)
+
+
+@app.get("/api/data/reconcile")
+async def reconcile_endpoint() -> dict:
+    """D-03: run reconcile() on demand and return the full report."""
+    return await _reconcile_now()
 
 
 class SubscribeRequest(BaseModel):

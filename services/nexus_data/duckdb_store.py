@@ -166,6 +166,23 @@ class DataStore:
         self._conn.execute(
             "ALTER TABLE trades ADD COLUMN IF NOT EXISTS strategy VARCHAR DEFAULT ''"
         )
+        # D-01/D-02: MT5 deal fields on the single source of truth. ADD COLUMN
+        # only — no column is ever dropped, no row is rewritten (rule #1/#8).
+        for _col in (
+            "volume DOUBLE DEFAULT 0",
+            "commission DOUBLE DEFAULT 0",
+            "swap DOUBLE DEFAULT 0",
+            "deal_ticket BIGINT",
+            "position_id BIGINT",
+            "magic BIGINT",
+            "comment VARCHAR",
+        ):
+            self._conn.execute(f"ALTER TABLE trades ADD COLUMN IF NOT EXISTS {_col}")
+        # D-02: magic travels with the deals journal too (reconcile is
+        # INSERT OR REPLACE, so re-running it fills the new column).
+        self._conn.execute(
+            "ALTER TABLE execution_journal_deals ADD COLUMN IF NOT EXISTS magic BIGINT"
+        )
         # Execution journal (P3): broker orders/deals reconciled for audit.
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS execution_journal_orders (
@@ -341,18 +358,34 @@ class DataStore:
         opened_at: datetime,
         closed_at: datetime,
         strategy: str = "",
+        *,
+        volume: float = 0.0,
+        commission: float = 0.0,
+        swap: float = 0.0,
+        deal_ticket: int | None = None,
+        position_id: int | None = None,
+        magic: int | None = None,
+        comment: str = "",
     ) -> None:
+        cols = [
+            "id", "symbol", "side", "entry_price", "exit_price", "pnl_pips",
+            "pnl_usd", "rr_ratio", "duration_s", "session", "conviction",
+            "opened_at", "closed_at", "strategy",
+            "volume", "commission", "swap", "deal_ticket", "position_id",
+            "magic", "comment",
+        ]
+        vals = [
+            trade_id, symbol, side, entry_price, exit_price,
+            pnl_pips, pnl_usd, rr_ratio, duration_s,
+            session, conviction, opened_at, closed_at, strategy,
+            volume, commission, swap, deal_ticket, position_id, magic, comment,
+        ]
+        placeholders = ", ".join("?" for _ in cols)
+        col_list = ", ".join(cols)
         await self._run(
-            "INSERT INTO trades "
-            "(id, symbol, side, entry_price, exit_price, pnl_pips, pnl_usd, "
-            "rr_ratio, duration_s, session, conviction, opened_at, closed_at, strategy) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            f"INSERT INTO trades ({col_list}) VALUES ({placeholders}) "
             "ON CONFLICT (id) DO NOTHING",
-            (
-                trade_id, symbol, side, entry_price, exit_price,
-                pnl_pips, pnl_usd, rr_ratio, duration_s,
-                session, conviction, opened_at, closed_at, strategy,
-            ),
+            tuple(vals),
         )
 
     # ── Query ────────────────────────────────────────────────────────────
@@ -422,7 +455,8 @@ class DataStore:
         offset = (page - 1) * page_size
         rows = await self._fetch(
             f"SELECT id, symbol, side, entry_price, exit_price, pnl_pips, pnl_usd, "
-            f"rr_ratio, duration_s, session, conviction, opened_at, closed_at, strategy "
+            f"rr_ratio, duration_s, session, conviction, opened_at, closed_at, strategy, "
+            f"volume, commission, swap, deal_ticket, position_id, magic, comment "
             f"FROM trades {where} ORDER BY closed_at DESC LIMIT ? OFFSET ?",
             tuple([*params, page_size, offset]),
         )
@@ -430,6 +464,8 @@ class DataStore:
             "id", "symbol", "side", "entry_price", "exit_price", "pnl_pips",
             "pnl_usd", "rr_ratio", "duration_s", "session", "conviction",
             "opened_at", "closed_at", "strategy",
+            "volume", "commission", "swap", "deal_ticket", "position_id",
+            "magic", "comment",
         ]
         trades = []
         for row in rows:
@@ -439,6 +475,179 @@ class DataStore:
                     d[k] = d[k].isoformat() if hasattr(d[k], "isoformat") else str(d[k])
             trades.append(d)
         return {"trades": trades, "total": total, "page": page, "page_size": page_size}
+
+    async def backfill_trades_from_journal(self) -> dict[str, Any]:
+        """D-01: close the Journal↔History gap. Build closed trades from
+        execution_journal_deals (MT5 deal history = truth) and INSERT any
+        position missing from ``trades``. INSERT-only: existing rows are
+        never modified or deleted (rule #1). Idempotent via trade id.
+        """
+        from .execution_journal import positions_to_trades
+
+        deal_cols = [
+            "deal_ticket", "position_id", "symbol", "side", "entry",
+            "volume", "price", "commission", "swap", "profit", "comment", "time",
+        ]
+        rows = await self._fetch(
+            "SELECT deal_ticket, position_id, symbol, side, entry, "
+            "volume, price, commission, swap, profit, comment, time "
+            "FROM execution_journal_deals WHERE position_id IS NOT NULL "
+            "AND position_id > 0 ORDER BY time",
+            (),
+        )
+        deals = [dict(zip(deal_cols, r)) for r in rows]
+        built = positions_to_trades(deals)
+
+        existing_rows = await self._fetch("SELECT id FROM trades", ())
+        existing = {str(r[0]) for r in existing_rows}
+        added = 0
+        skipped = 0
+        for t in built:
+            if t["id"] in existing:
+                skipped += 1
+                continue
+            await self.insert_trade(
+                trade_id=t["id"],
+                symbol=t["symbol"],
+                side=t["side"],
+                entry_price=t["entry_price"],
+                exit_price=t["exit_price"],
+                pnl_pips=t["pnl_pips"],
+                pnl_usd=t["pnl_usd"],
+                rr_ratio=0.0,
+                duration_s=t["duration_s"],
+                session=t["session"],
+                conviction=0.0,
+                opened_at=t["opened_at"],
+                closed_at=t["closed_at"],
+                strategy=t["strategy"],
+                volume=t["volume"],
+                commission=t["commission"],
+                swap=t["swap"],
+                deal_ticket=t["deal_ticket"],
+                position_id=t["position_id"],
+                magic=None,
+                comment=t["comment"],
+            )
+            added += 1
+        await log.ainfo(
+            "duckdb.backfill_from_journal",
+            built=len(built), added=added, skipped=skipped,
+        )
+        return {"built": len(built), "added": added, "skipped": skipped}
+
+    async def backfill_trade_fields_from_journal(self) -> dict[str, Any]:
+        """D-02: fill EMPTY MT5 fields (volume/commission/swap/deal_ticket/
+        position_id/magic/comment) on existing trades rows from the execution
+        journal. UPDATE writes touch ONLY empty fields — any populated value
+        (P&L, prices, strategy…) is never rewritten (rule #1). Idempotent.
+        Run /api/data/journal/{symbol}?days=N first so the journal is fresh
+        (it now carries the magic column).
+        """
+        from .execution_journal import fill_missing_fields, positions_to_trades
+
+        deal_cols = [
+            "deal_ticket", "position_id", "symbol", "side", "entry",
+            "volume", "price", "commission", "swap", "profit", "comment", "time", "magic",
+        ]
+        rows = await self._fetch(
+            "SELECT deal_ticket, position_id, symbol, side, entry, "
+            "volume, price, commission, swap, profit, comment, time, magic "
+            "FROM execution_journal_deals WHERE position_id IS NOT NULL "
+            "AND position_id > 0 ORDER BY time",
+            (),
+        )
+        deals = [dict(zip(deal_cols, r)) for r in rows]
+        built = {t["position_id"]: t for t in positions_to_trades(deals)}
+
+        trade_cols = ["id", "volume", "commission", "swap", "deal_ticket",
+                      "position_id", "magic", "comment"]
+        existing_rows = await self._fetch(
+            "SELECT id, volume, commission, swap, deal_ticket, "
+            "position_id, magic, comment FROM trades",
+            (),
+        )
+        updated = scanned = 0
+        for r in existing_rows:
+            e = dict(zip(trade_cols, r))
+            scanned += 1
+            pid = e["position_id"] or (
+                int(str(e["id"])) if str(e["id"]).isdigit() else None
+            )
+            m = built.get(pid)
+            fill = fill_missing_fields(e, m)
+            if not fill:
+                continue
+            set_clause = ", ".join(f"{k} = ?" for k in fill)
+            await self._run(
+                f"UPDATE trades SET {set_clause} WHERE id = ?",
+                (*fill.values(), e["id"]),
+            )
+            updated += 1
+            await log.ainfo(
+                "duckdb.d02_fields_filled",
+                trade_id=e["id"], filled=sorted(fill.keys()),
+            )
+        return {
+            "scanned": scanned,
+            "updated": updated,
+            "journal_positions": len(built),
+        }
+
+    async def get_traded_symbols(self) -> list[str]:
+        """D-03: distinct symbols with closed trades (journal refresh targets).
+
+        A trade can be booked under a broker-specific alias such as
+        ``XAUUSDs`` while the journal was only fetched for ``XAUUSD``; the
+        per-position reconcile then reported a false ``missing_in_mt5``.
+        """
+        rows = await self._fetch(
+            "SELECT DISTINCT UPPER(TRIM(symbol)) FROM trades "
+            "WHERE symbol IS NOT NULL AND TRIM(symbol) <> '' ORDER BY 1",
+            (),
+        )
+        return [str(r[0]) for r in rows if r and r[0]]
+
+    async def get_reconcile_snapshot(self) -> dict[str, Any]:
+        """D-03 inputs: Σ(pnl_usd) + per-position maps (stored vs MT5 journal)."""
+        from .execution_journal import positions_to_trades
+
+        sum_rows = await self._fetch(
+            "SELECT COALESCE(SUM(pnl_usd), 0) FROM trades", (),
+        )
+        stored_sum = float(sum_rows[0][0] or 0) if sum_rows else 0.0
+
+        trows = await self._fetch(
+            "SELECT id, position_id, pnl_usd FROM trades", (),
+        )
+        stored_map: dict[int, float] = {}
+        for tid, pid, pnl in trows:
+            key = int(pid) if pid else (
+                int(str(tid)) if str(tid).isdigit() else None
+            )
+            if key:
+                stored_map[key] = float(pnl or 0)
+
+        deal_cols = [
+            "deal_ticket", "position_id", "symbol", "side", "entry",
+            "volume", "price", "commission", "swap", "profit", "comment", "time", "magic",
+        ]
+        drows = await self._fetch(
+            "SELECT deal_ticket, position_id, symbol, side, entry, "
+            "volume, price, commission, swap, profit, comment, time, magic "
+            "FROM execution_journal_deals WHERE position_id IS NOT NULL "
+            "AND position_id > 0 ORDER BY time",
+            (),
+        )
+        deals = [dict(zip(deal_cols, r)) for r in drows]
+        mt5_map = {
+            t["position_id"]: t["pnl_usd"] for t in positions_to_trades(deals)
+        }
+        return {
+            "stored_sum": stored_sum,
+            "stored_map": stored_map,
+            "mt5_map": mt5_map,
+        }
 
     async def query_latest_ticks(
         self, symbol: str, count: int = 50,
@@ -455,6 +664,8 @@ class DataStore:
         ]
 
     async def get_performance_metrics(self) -> dict[str, Any]:
+        from shared.metrics import max_drawdown_pct, per_trade_equity_curve
+
         rows = await self._fetch(
             """
             SELECT
@@ -476,7 +687,20 @@ class DataStore:
             return {}
         row = rows[0]
         cols = ["total_pnl", "total_trades", "avg_win", "avg_loss", "win_rate", "profit_factor"]
-        return dict(zip(cols, row))
+        out = dict(zip(cols, row))
+        # D-05: real per-trade drawdown (was permanently 0.0% — never computed).
+        try:
+            initial = float(os.getenv("NEXUS_INITIAL_BALANCE", "100000.0"))
+            pnl_rows = await self._fetch(
+                "SELECT pnl_usd FROM trades ORDER BY closed_at ASC", (),
+            )
+            pnls = [float(r[0] or 0) for r in pnl_rows]
+            curve = per_trade_equity_curve(initial, pnls)
+            out["max_drawdown"] = -max_drawdown_pct(curve) / 100.0   # negative fraction
+            out["max_drawdown_pct"] = -max_drawdown_pct(curve)
+        except Exception:
+            await log.aexception("duckdb.max_drawdown_failed")
+        return out
 
     async def get_pnl_curve(self, limit: int = 200) -> list[dict[str, Any]]:
         rows = await self._fetch(
