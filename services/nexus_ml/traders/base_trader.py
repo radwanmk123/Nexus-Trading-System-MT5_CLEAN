@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from abc import ABC, abstractmethod
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -69,6 +70,23 @@ class TradeSignal:
         }
 
 
+def signal_signature(signal: dict[str, Any]) -> tuple[Any, ...]:
+    """Content identity of a live signal (ignores call timestamp).
+
+    The autonomous loop calls predict() every minute on the same latest
+    features.  Keying de-duplication on the timestamp therefore never
+    collapses those repeats; keying on the actual prediction does.
+    """
+    return (
+        str(signal.get("symbol", "")).upper(),
+        str(signal.get("direction", "")),
+        round(float(signal.get("confidence", 0.0) or 0.0), 4),
+        round(float(signal.get("sl_pips", 0.0) or 0.0), 1),
+        round(float(signal.get("tp_pips", 0.0) or 0.0), 1),
+        str(signal.get("reasoning", "")),
+    )
+
+
 @dataclass
 class ModelPerformance:
     """Tracks backtest/live performance for leaderboard comparison."""
@@ -94,6 +112,9 @@ class ModelPerformance:
     equity_curve: list[float] = field(default_factory=list)
     recent_signals: list[dict[str, Any]] = field(default_factory=list)
     training_time_sec: float = 0.0
+    # True when raw metrics were outside plausible bounds and had to be
+    # capped for display. Never silently present a capped value as real.
+    metrics_capped: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -118,6 +139,7 @@ class ModelPerformance:
             "equity_curve": self.equity_curve[-200:],  # last 200 points
             "recent_signals": self.recent_signals[-20:],
             "training_time_sec": round(self.training_time_sec, 2),
+            "metrics_capped": bool(self.metrics_capped),
         }
 
 
@@ -206,14 +228,34 @@ class BaseModelTrader(ABC):
 
     @property
     def performance(self) -> ModelPerformance:
-        perf = self._performance
+        # Return a capped COPY. Clamping self._performance in place made the
+        # flag disappear on the next read (raw 40 -> 10 -> "not capped").
+        # copy() (rather than dataclasses.replace) also tolerates older
+        # pickles saved before metrics_capped existed.
+        perf = copy(self._performance)
         perf.is_fitted = self._is_fitted
         # FIX (2026-11-27): clamp stale metrics persisted in model files so
         # the dashboard never shows unrealistic Sharpe ~40 / DD -0.0%.
-        perf.sharpe_ratio = float(max(-10.0, min(10.0, perf.sharpe_ratio)))
-        perf.sortino_ratio = float(max(-10.0, min(10.0, perf.sortino_ratio)))
-        if perf.max_drawdown > -0.0001:
-            perf.max_drawdown = -0.0001
+        # 2026-11-27 follow-up: expose WHICH metrics were capped instead of
+        # presenting the clamped boundary as if it were the real measurement.
+        capped = False
+        for attr in ("sharpe_ratio", "sortino_ratio"):
+            raw = float(getattr(perf, attr) or 0.0)
+            clamped = float(max(-10.0, min(10.0, raw)))
+            # Models saved after the first clamp already store 10.0/-10.0;
+            # treat the boundary itself as evidence of capping.
+            if clamped != raw or abs(raw) == 10.0:
+                capped = True
+            setattr(perf, attr, clamped)
+        # A model with no trades has no drawdown; do not fake -0.0% for it.
+        drawdown = float(getattr(perf, "max_drawdown", 0.0) or 0.0)
+        if perf.total_trades > 0:
+            if drawdown > -0.0001:
+                perf.max_drawdown = -0.0001
+                capped = True
+            elif drawdown == -0.0001:  # already persisted at the clamp floor
+                capped = True
+        perf.metrics_capped = capped
         # FIX (2026-11-27): filter out BACKTEST signals so the dashboard
         # shows only real live/prediction signals, not backtest noise.
         perf.recent_signals = [
@@ -254,10 +296,32 @@ class BaseModelTrader(ABC):
         ...
 
     def record_signal(self, signal: TradeSignal) -> None:
-        """Track recent signals for dashboard display."""
-        self._recent_signals.append(signal.to_dict())
-        if len(self._recent_signals) > 50:
-            self._recent_signals = self._recent_signals[-50:]
+        """Track recent signals, collapsing identical predictions.
+
+        The scheduler calls predict() every minute. When the latest features
+        have not changed, every call yields the very same signal with only a
+        new timestamp — a timestamp-based key can never collapse that. Use
+        the content signature instead and refresh the retained occurrence's
+        timestamp to the newest call.
+        """
+        payload = signal.to_dict()
+        signature = signal_signature(payload)
+
+        # Rebuild newest-first so pre-fix duplicates already in memory are
+        # collapsed too; keep the newest occurrence for each content key.
+        seen: set[tuple[Any, ...]] = set()
+        deduped: list[dict[str, Any]] = []
+        for old in reversed(self._recent_signals):
+            old_signature = signal_signature(old)
+            if old_signature in seen:
+                continue
+            seen.add(old_signature)
+            deduped.append(payload if old_signature == signature else old)
+        if signature not in seen:
+            deduped.append(payload)
+
+        deduped.reverse()
+        self._recent_signals = deduped[-50:]
 
     def _default_path(self) -> Path:
         return self.model_dir / f"{self.model_name}.pkl"

@@ -21,7 +21,9 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel, Field
 
 from shared.nexus_trades import build_nexus_comment
-from .traders.base_trader import TradeSignal, ModelPerformance, get_pip_value
+from .traders.base_trader import (
+    TradeSignal, ModelPerformance, get_pip_value, signal_signature,
+)
 from .traders.ml_trader import MLTrader
 from .traders.dl_trader import DLTrader
 from .traders.rl_trader import RLTrader
@@ -569,7 +571,24 @@ async def model_performance(model_type: str):
 async def recent_signals(model_type: str, limit: int = 20):
     """Get recent signals from a specific trader."""
     trader = _get_trader_by_type(model_type)
-    return {"signals": trader._recent_signals[-limit:]}
+    # FIX (2026-11-22 + 2026-11-27): توقعات الباكتيست (symbol=BACKTEST) كانت
+    # تفيض على _recent_signals. والتكرار كل دقيقة بنفس التنبؤ لا يُكشف بمفتاح
+    # (timestamp, direction) لأن الطابع يتغير مع كل استدعاء؛ نستخدم بصافة
+    # المحتوى (symbol/direction/conf/sl/tp/reasoning) ونعرض الأحدث أولًا.
+    seen: set[tuple[Any, ...]] = set()
+    out: list[Any] = []
+    for s in reversed(trader._recent_signals):
+        d = s.to_dict() if hasattr(s, "to_dict") else dict(s)
+        if str(d.get("symbol", "")).upper() == "BACKTEST":
+            continue
+        key = signal_signature(d)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(d)
+        if len(out) >= limit:
+            break
+    return {"signals": out}
 
 
 # ── Trading Mode Endpoints ──────────────────────────────────────────────────

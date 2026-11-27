@@ -42,6 +42,7 @@ interface ModelPerformance {
   train_samples: number;
   last_trained: string;
   training_time_sec: number;
+  metrics_capped?: boolean;
   equity_curve: number[];
   recent_signals: Array<{
     direction: string;
@@ -134,6 +135,14 @@ function ModelPanel({ perf, accentColor, modelKey, training, onTrain }: {
         ) : (
           <span className="flex items-center gap-1 text-[10px] text-neon-gold">
             <AlertCircle className="h-3 w-3" /> Not Trained
+          </span>
+        )}
+        {perf.metrics_capped && (
+          <span
+            className="flex items-center gap-1 text-[10px] text-neon-gold bg-bg-card px-2 py-0.5 rounded border border-neon-gold/30"
+            title="Raw metrics exceeded display bounds and were capped (Sharpe/Sortino ±10, Max DD floor -0.01%)."
+          >
+            <AlertCircle className="h-3 w-3" /> Metrics capped
           </span>
         )}
         <div className="flex-1" />

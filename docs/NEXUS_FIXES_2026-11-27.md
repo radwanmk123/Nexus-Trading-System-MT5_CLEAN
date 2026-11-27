@@ -31,6 +31,62 @@
 متوفرة لـ XAUUSD على M5/M15/H1 من `nexus-data`، لذا لا يوجد لجوء لمقاييس
 اصطناعية.
 
+### متابعة 2026-11-27: تكرار الإشارات + علم القصّ
+
+بعد مراجعة لقطة لوحة النماذج تبيّن أن الإشارة نفسها (`SELL XAUUSD 0.51`
+لـTransformer، `BUY XAUUSD 0.57` لـXGB، و`NO_TRADE 0.45` لـPPO) تتكرر كل
+دقيقة لأن حلقة التداول تستدعي `predict()` كل 60 ثانية على أحدث ميزات لم تتغير،
+و`TradeSignal.timestamp` يُنشأ وقت الاستدعاء. لذلك كان مفتاح dedupe القديم
+`(timestamp, direction)` في `/api/traders/signals/recent/{model_type}` يفشل
+دائماً في إسقاط التكرار.
+
+الإصلاح:
+
+- `services/nexus_ml/traders/base_trader.py`
+  - دالة `signal_signature()` تعرّف هوية الإشارة بمحتواها فقط:
+    `(symbol, direction, confidence, sl_pips, tp_pips, reasoning)` مع تقريب
+    آمن للقيم العائمة، ودون اعتبار `timestamp`.
+  - `record_signal()` يُعيد بناء `_recent_signals` ويُبقي أحدث تكرار لكل بصاقة
+    فقط، مع تحديث طابعه الزمني إلى آخر استدعاء. هذا ينظّف أيضاً التكرارات
+    الموجودة أصلاً في الذاكرة قبل النشر.
+  - `ModelPerformance.metrics_capped` يُضاف إلى `to_dict()` ويُضبط تلقائياً
+    عند قصّ Sharpe/Sortino إلى `[-10, 10]` أو أرضية Max DD إلى `-0.0001`.
+    ولأن ملفات الموديلات المحفوظة بعد الإصلاح الأول تحتوي أصلاً على هذه
+    الحدود، فإن مجرد الوصول إلى `10.0` / `-10.0` / `-0.0001` (مع وجود صفقات)
+    يُعتبر دليلاً على القصّ ويُظهر الشارة. وتتم القراءة عبر نسخة آمنة
+    (`copy`) حتى مع ملفات pickle أقدم لا تحمل الحقل الجديد.
+  - نموذج بلا صفقات (`total_trades=0`) لا يُعطى الآن قيمة `-0.0%` مزيفة للـ
+    drawdown؛ تظل قيمته `0` كما هي دون رفع علم القصّ له.
+- `services/nexus_ml/traders_api.py`: نقطة `/signals/recent/{model_type}`
+  تستخدم `signal_signature()` نفسه بعد استبعاد `BACKTEST`، فتعرض إشارة واحدة
+  لكل تنبؤ فعلي بدل 20 نسخة.
+- `dashboard/src/app/dashboard/models/page.tsx`: شارة مرئية **Metrics capped**
+  بجانب حالة النموذج كلما كان `metrics_capped=true`، مع tooltip يوضّح الحدود،
+  حتى لا تُقرأ قيمة `10.00` أو `-0.0%` على أنها قياس حقيقي.
+
+ملاحظة شفافة: `Sharpe=10.00` / `Sortino=10.00` / `Max DD=-0.0%` التي ظهرت في
+اللقطة هي حدود القصّ التي أُضيفت سابقاً لحماية العرض من قيم قديمة غير واقعية؛
+لم نغيّر القيم الخام في ملفات الموديلات، بل أظهرنا علم القصّ بوضوح. التحقيق في
+تسريب الـbacktest نفسه (أرقام XGB) خارج نطاق هذا الإصلاح.
+
+التحقق:
+
+- `pytest tests/test_agents/test_signal_dedupe_and_metrics_flag.py
+  tests/test_agents/test_strategy_lab_fixes.py -q` → **14 passed**.
+  من ضمنها اختبار ينفّذ جسم نقطة `/signals/recent` الحقيقي (مستخرجاً من
+  المصدر) على 10 إشارات متطابقة بطوابع مختلفة + `BACKTEST` + إشارة مختلفة،
+  ويتأكد أن الناتج إشارتان فقط.
+- بعد إعادة تشغيل `:9003`:
+  `/api/traders/performance/ml` → `metrics_capped=true`, `sharpe=10.0`,
+  `sortino=10.0`, `max_drawdown=-0.0001`؛
+  `dl` و`rl` → `metrics_capped=false` (قيم طبيعية؛ وPPO بلا صفقات).
+- `npm run build` داخل `dashboard/` نجح، والـchunk الخاص بصفحة
+  `/dashboard/models` يحتوي على `Metrics capped` و`metrics_capped`.
+- ملاحظة شفافة: بعد إعادة تشغيل `:9003` لم يكن كاش ميزات Redis يحتوي
+  `nexus:features:XAUUSD:*`، لذلك لم تتولّد إشارات حية جديدة أثناء الفحص؛
+  تحققنا من dedupe عبر اختبار جسم الـendpoint نفسه ومن `record_signal()`
+  مباشرة، دون حقن بيانات في Redis.
+
 ## 2) إصلاح مانع التداول الآلي (reconcile)
 
 - اخترنا **إصلاح بيانات السجل** لا تجاوز_FLAG الأمان:
