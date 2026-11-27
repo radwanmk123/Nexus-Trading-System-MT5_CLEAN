@@ -112,9 +112,6 @@ class ModelPerformance:
     equity_curve: list[float] = field(default_factory=list)
     recent_signals: list[dict[str, Any]] = field(default_factory=list)
     training_time_sec: float = 0.0
-    # True when raw metrics were outside plausible bounds and had to be
-    # capped for display. Never silently present a capped value as real.
-    metrics_capped: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -139,7 +136,6 @@ class ModelPerformance:
             "equity_curve": self.equity_curve[-200:],  # last 200 points
             "recent_signals": self.recent_signals[-20:],
             "training_time_sec": round(self.training_time_sec, 2),
-            "metrics_capped": bool(self.metrics_capped),
         }
 
 
@@ -228,34 +224,14 @@ class BaseModelTrader(ABC):
 
     @property
     def performance(self) -> ModelPerformance:
-        # Return a capped COPY. Clamping self._performance in place made the
-        # flag disappear on the next read (raw 40 -> 10 -> "not capped").
+        # Return a COPY: the cached pickle keeps its raw in-sample backtest
+        # values untouched.  Account performance is now computed from real
+        # MT5 trades by traders.live_account_metrics; nothing is capped here
+        # because a bounded number is not a measurement.
         # copy() (rather than dataclasses.replace) also tolerates older
-        # pickles saved before metrics_capped existed.
+        # pickles saved with a slightly different field set.
         perf = copy(self._performance)
         perf.is_fitted = self._is_fitted
-        # FIX (2026-11-27): clamp stale metrics persisted in model files so
-        # the dashboard never shows unrealistic Sharpe ~40 / DD -0.0%.
-        # 2026-11-27 follow-up: expose WHICH metrics were capped instead of
-        # presenting the clamped boundary as if it were the real measurement.
-        capped = False
-        for attr in ("sharpe_ratio", "sortino_ratio"):
-            raw = float(getattr(perf, attr) or 0.0)
-            clamped = float(max(-10.0, min(10.0, raw)))
-            # Models saved after the first clamp already store 10.0/-10.0;
-            # treat the boundary itself as evidence of capping.
-            if clamped != raw or abs(raw) == 10.0:
-                capped = True
-            setattr(perf, attr, clamped)
-        # A model with no trades has no drawdown; do not fake -0.0% for it.
-        drawdown = float(getattr(perf, "max_drawdown", 0.0) or 0.0)
-        if perf.total_trades > 0:
-            if drawdown > -0.0001:
-                perf.max_drawdown = -0.0001
-                capped = True
-            elif drawdown == -0.0001:  # already persisted at the clamp floor
-                capped = True
-        perf.metrics_capped = capped
         # FIX (2026-11-27): filter out BACKTEST signals so the dashboard
         # shows only real live/prediction signals, not backtest noise.
         perf.recent_signals = [

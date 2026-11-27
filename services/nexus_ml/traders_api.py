@@ -24,6 +24,7 @@ from shared.nexus_trades import build_nexus_comment
 from .traders.base_trader import (
     TradeSignal, ModelPerformance, get_pip_value, signal_signature,
 )
+from .traders.live_account_metrics import compute_live_metrics
 from .traders.ml_trader import MLTrader
 from .traders.dl_trader import DLTrader
 from .traders.rl_trader import RLTrader
@@ -337,20 +338,25 @@ async def traders_status():
     ml = _get_ml_trader()
     dl = _get_dl_trader()
     rl = _get_rl_trader()
+    trades, live_error = await _fetch_real_trades()
 
     return AllTradersStatusResponse(
         ml=TraderStatusResponse(
             model_type="ml", model_name=ml.model_name,
-            is_fitted=ml.is_fitted, performance=ml.performance.to_dict(),
+            is_fitted=ml.is_fitted,
+            performance=await _live_payload(ml, "ml", trades=trades, fetch_error=live_error),
         ),
         dl=TraderStatusResponse(
             model_type="dl", model_name=dl.model_name,
-            is_fitted=dl.is_fitted, performance=dl.performance.to_dict(),
+            is_fitted=dl.is_fitted,
+            performance=await _live_payload(dl, "dl", trades=trades, fetch_error=live_error),
         ),
         rl=TraderStatusResponse(
             model_type="rl", model_name=rl.model_name,
-            is_fitted=rl.is_fitted, performance=rl.performance.to_dict(),
+            is_fitted=rl.is_fitted,
+            performance=await _live_payload(rl, "rl", trades=trades, fetch_error=live_error),
         ),
+
         training_in_progress={
             "ml": _training_status.get("ml", False),
             "dl": _training_status.get("dl", False),
@@ -519,13 +525,15 @@ async def model_comparison():
     ml = _get_ml_trader()
     dl = _get_dl_trader()
     rl = _get_rl_trader()
+    trades, live_error = await _fetch_real_trades()
 
     models = [
         ("GenAI Agents", _get_genai_performance()),
-        ("ML (XGB+LGB)", ml.performance.to_dict()),
-        ("Deep Learning (Transformer)", dl.performance.to_dict()),
-        ("Reinforcement Learning (PPO)", rl.performance.to_dict()),
+        ("ML (XGB+LGB)", await _live_payload(ml, "ml", trades=trades, fetch_error=live_error)),
+        ("Deep Learning (Transformer)", await _live_payload(dl, "dl", trades=trades, fetch_error=live_error)),
+        ("Reinforcement Learning (PPO)", await _live_payload(rl, "rl", trades=trades, fetch_error=live_error)),
     ]
+
 
     leaderboard = []
     equity_curves: dict[str, list[float]] = {}
@@ -560,11 +568,97 @@ async def model_comparison():
     )
 
 
+# ── Live account metrics (real MT5 trades, not the in-sample pickle) ─────────
+_DATA_API_URL = os.getenv("NEXUS_DATA_URL", "http://127.0.0.1:9001").rstrip("/")
+
+
+async def _fetch_real_trades() -> tuple[list[dict[str, Any]], str | None]:
+    """Read closed trades from the service that owns DuckDB (nexus-data)."""
+    try:
+        import httpx
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(
+                f"{_DATA_API_URL}/api/data/trades",
+                params={"page": 1, "page_size": 5000},
+            )
+            resp.raise_for_status()
+            payload = resp.json()
+        trades = payload.get("trades") or []
+        if not isinstance(trades, list):
+            raise ValueError("unexpected trades payload")
+        return trades, None
+    except Exception as exc:
+        logger.warning("live metrics: cannot read executed trades: %s", exc)
+        return [], f"{type(exc).__name__}: {exc}"
+
+
+def _filtered_recent_signals(trader: Any, limit: int = 20) -> list[dict[str, Any]]:
+    """One row per live prediction signature; BACKTEST rows never included."""
+    seen: set[tuple[Any, ...]] = set()
+    out: list[dict[str, Any]] = []
+    for sig in reversed(getattr(trader, "_recent_signals", []) or []):
+        d = sig.to_dict() if hasattr(sig, "to_dict") else dict(sig)
+        if str(d.get("symbol", "")).upper() == "BACKTEST":
+            continue
+        key = signal_signature(d)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(d)
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def _live_payload(
+    trader: Any,
+    model_type: str,
+    limit: int = 20,
+    trades: list[dict[str, Any]] | None = None,
+    fetch_error: str | None = None,
+) -> dict[str, Any]:
+    """Account metrics from real trades + clearly separated backtest cache."""
+    if trades is None:
+        trades, fetch_error = await _fetch_real_trades()
+    payload = compute_live_metrics(trades, model_type, error=fetch_error)
+
+    cached: dict[str, Any] = {}
+    raw = getattr(trader, "_performance", None)
+    if raw is not None:
+        try:
+            cached = raw.to_dict()
+        except Exception:
+            cached = {}
+    cached.pop("metrics_capped", None)
+    cached.pop("recent_signals", None)
+    cached.pop("equity_curve", None)
+
+    for key in (
+        "model_name", "regime", "timeframe", "train_samples",
+        "last_trained", "training_time_sec",
+    ):
+        default = 0 if key in ("train_samples", "training_time_sec") else ""
+        payload[key] = cached.get(key, default)
+    payload["is_fitted"] = bool(getattr(trader, "is_fitted", False))
+    payload["backtest_metrics"] = {
+        "source": "in_sample_backtest_cache",
+        "stale": True,
+        "warning": (
+            "Training/backtest data — NOT account performance. "
+            "Do not use for live PnL reporting."
+        ),
+        **cached,
+    }
+    payload["recent_signals"] = _filtered_recent_signals(trader, limit)
+    return payload
+
+
 @router.get("/performance/{model_type}")
 async def model_performance(model_type: str):
-    """Get detailed performance for a specific model type."""
+    """Account performance for a model: real MT5 trades, never the training cache."""
     trader = _get_trader_by_type(model_type)
-    return trader.performance.to_dict()
+    return await _live_payload(trader, model_type)
+
 
 
 @router.get("/signals/recent/{model_type}")

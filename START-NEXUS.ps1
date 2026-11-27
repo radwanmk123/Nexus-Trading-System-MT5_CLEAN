@@ -6,11 +6,14 @@ param()
 #   - Strategy Research Lab: stable fingerprint dedupe, timeframe-aware
 #     evaluation, symbol-aware XAUUSD sizing, stale active-key cleanup;
 #   - ML metrics/signals: honest XAUUSD PnL, confidence 0.50, signal dedupe
-#     by content signature, metrics_capped flag + dashboard badge;
+#     by content signature, and account metrics computed from REAL closed MT5
+#     trades (not the training/backtest cache); in-sample numbers are kept
+#     separately under backtest_metrics and never labelled as account PnL;
 #   - reconcile: MT5 journal auto-sync for every traded symbol before each
 #     check (XAUUSDs vs XAUUSD no longer causes false missing_in_mt5).
-#   Python needs no build. The dashboard TSX change is already built into
-#   dashboard\.next\BUILD_ID; rebuild with `npm run build` only after editing TSX.
+#   Python needs no build. The dashboard "Live trades" badge comes from the
+#   current TSX source; if the stack runs `npm run dev` it recompiles from
+#   source, and `npm run build` refreshes dashboard\.next\BUILD_ID for prod.
 # * Redis state (strategy registry, reconcile auto-pause flag) lives in the
 #   retained Docker volume/AOF; DuckDB trade/journal data lives in data\.
 #   Model pickles under models_store\ also persist on disk. All survive
@@ -312,7 +315,9 @@ Write-Host '  Strategy Lab: http://127.0.0.1:9000/api/strategies (expect count=7
 Write-Host '  Strategy Lab: POST /api/strategies/{id}/reevaluate -> evaluation_source=sltp_backtester'
 Write-Host '  Agents health: http://127.0.0.1:9004/health (allow ~5 min for model load)'
 Write-Host '  ML health: http://127.0.0.1:9003/health'
-Write-Host '  ML metrics: GET /api/traders/performance/ml -> metrics_capped=true at Sharpe 10.00'
+Write-Host '  ML metrics: GET /api/traders/performance/ml -> metrics_source=live_account'
+Write-Host '             total_trades=6 (automl), Sharpe/Sortino/DD from closed MT5 trades'
+Write-Host '             backtest_metrics.source=in_sample_backtest_cache is NOT account PnL'
 Write-Host '  ML signals: GET /api/traders/signals/recent/ml -> one row per content signature, no BACKTEST'
 Write-Host '  Mode/reconcile: GET /api/system/mode -> auto_trade=true, reconcile_paused=null'
 Write-Host '  Reconcile: GET /api/system/reconcile -> diff=0, ok=true, mismatches=0'

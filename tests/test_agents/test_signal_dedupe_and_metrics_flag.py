@@ -1,4 +1,4 @@
-"""Regressions for live-signal de-duplication and capped-metrics transparency."""
+"""Regressions for live-signal de-duplication and real-account metrics."""
 from __future__ import annotations
 
 import asyncio
@@ -22,6 +22,15 @@ assert _SPEC is not None and _SPEC.loader is not None
 _bt = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = _bt
 _SPEC.loader.exec_module(_bt)
+
+_LM_SPEC = importlib.util.spec_from_file_location(
+    "live_account_metrics_direct",
+    _ROOT / "services" / "nexus_ml" / "traders" / "live_account_metrics.py",
+)
+assert _LM_SPEC is not None and _LM_SPEC.loader is not None
+_lm = importlib.util.module_from_spec(_LM_SPEC)
+sys.modules[_LM_SPEC.name] = _lm
+_LM_SPEC.loader.exec_module(_lm)
 
 
 class _DummyTrader(_bt.BaseModelTrader):
@@ -125,56 +134,78 @@ def test_recent_signals_endpoint_dedupes_by_content_not_timestamp():
     assert all(s["symbol"] != "BACKTEST" for s in result["signals"])
 
 
-def test_metrics_capped_flag_survives_repeated_reads():
+def _real_trade(pnl_usd: float, strategy: str, closed_at: str) -> dict[str, Any]:
+    return {
+        "pnl_usd": pnl_usd,
+        "pnl_pips": pnl_usd / 10.0,
+        "rr_ratio": 1.5,
+        "strategy": strategy,
+        "comment": f"nexus:{strategy}",
+        "closed_at": closed_at,
+    }
+
+
+def test_live_metrics_use_only_executed_trades_opened_by_that_model():
+    trades = [
+        _real_trade(-100.0, "automl", "2026-11-27T01:00:00"),
+        _real_trade(150.0, "BREAKOUT", "2026-11-27T02:00:00"),
+        _real_trade(200.0, "automl", "2026-11-27T03:00:00"),
+    ]
+    result = _lm.compute_live_metrics(trades, "ml")
+
+    assert result["metrics_source"] == "live_account"
+    assert result["account_trades_total"] == 3
+    assert result["total_trades"] == 2
+    assert result["win_rate"] == pytest.approx(0.5)
+    assert result["max_drawdown_pct"] == pytest.approx(-0.1)
+
+
+def test_live_metrics_are_uncapped_and_derived_from_real_equity():
+    trades = [
+        _real_trade(-138.12, "automl", "2026-11-27T01:00:00"),
+        _real_trade(-787.71, "automl", "2026-11-27T02:00:00"),
+        _real_trade(863.45, "automl", "2026-11-27T03:00:00"),
+    ]
+    result = _lm.compute_live_metrics(trades, "ml")
+
+    # Peak 100000 -> trough 99074.17 = -0.92583%, not a clamped -0.01%.
+    assert result["max_drawdown_pct"] == pytest.approx(-0.93, abs=0.01)
+    assert abs(result["sharpe_ratio"]) < 10.0
+    assert abs(result["sortino_ratio"]) < 10.0
+    assert result["sharpe_basis"] == "per_trade_not_annualised"
+
+
+def test_no_executed_trades_does_not_borrow_backtest_numbers():
+    trades = [_real_trade(500.0, "BREAKOUT", "2026-11-27T01:00:00")]
+    result = _lm.compute_live_metrics(trades, "rl")
+
+    assert result["total_trades"] == 0
+    assert result["sharpe_ratio"] == 0.0
+    assert result["max_drawdown"] == 0.0
+    assert result["account_trades_total"] == 1
+
+
+def test_source_failure_is_explicit_not_a_silent_cached_fallback():
+    result = _lm.compute_live_metrics([], "ml", error="ConnectError")
+
+    assert result["metrics_source"] == "unavailable"
+    assert result["error"] == "ConnectError"
+    assert result["total_trades"] == 0
+
+
+def test_cached_backtest_values_are_never_capped_on_read():
     trader = _DummyTrader("ml", "XGB_LGBM_SLTP")
     trader._performance.sharpe_ratio = 40.0
     trader._performance.sortino_ratio = 12.5
-    trader._performance.total_trades = 100
-
-    first = trader.performance.to_dict()
-    second = trader.performance.to_dict()
-
-    assert first["sharpe_ratio"] == pytest.approx(10.0)
-    assert first["sortino_ratio"] == pytest.approx(10.0)
-    assert first["metrics_capped"] is True
-    assert second["metrics_capped"] is True
-    # Raw values remain intact so every read reports the same truth.
-    assert trader._performance.sharpe_ratio == pytest.approx(40.0)
-
-
-def test_no_trades_does_not_get_fake_drawdown_or_cap_flag():
-    trader = _DummyTrader("rl", "PPO_Trader")
-    perf = trader.performance.to_dict()
-
-    assert perf["total_trades"] == 0
-    assert perf["max_drawdown"] == pytest.approx(0.0)
-    assert perf["metrics_capped"] is False
-
-
-def test_real_drawdown_above_floor_is_capped_and_flagged():
-    trader = _DummyTrader("ml", "XGB_LGBM_SLTP")
-    trader._performance.total_trades = 10
-    trader._performance.max_drawdown = 0.0
-
-    perf = trader.performance.to_dict()
-
-    assert perf["max_drawdown"] == pytest.approx(-0.0001)
-    assert perf["metrics_capped"] is True
-
-
-def test_already_clamped_boundaries_still_report_flag():
-    """Model files saved by the first fix already contain the clamp values."""
-    trader = _DummyTrader("ml", "XGB_LGBM_SLTP")
     trader._performance.total_trades = 43_094
-    trader._performance.sharpe_ratio = 10.0
-    trader._performance.sortino_ratio = 10.0
-    trader._performance.max_drawdown = -0.0001
 
     perf = trader.performance.to_dict()
 
-    assert perf["sharpe_ratio"] == pytest.approx(10.0)
-    assert perf["max_drawdown"] == pytest.approx(-0.0001)
-    assert perf["metrics_capped"] is True
+    assert perf["sharpe_ratio"] == pytest.approx(40.0)
+    assert perf["sortino_ratio"] == pytest.approx(12.5)
+    assert "metrics_capped" not in perf
+    # The raw pickle stays untouched no matter how many times it is read.
+    assert trader.performance.to_dict()["sharpe_ratio"] == pytest.approx(40.0)
 
 
 def test_performance_read_tolerates_older_pickle_without_new_field():
@@ -183,4 +214,6 @@ def test_performance_read_tolerates_older_pickle_without_new_field():
 
     perf = trader.performance.to_dict()
 
-    assert perf["metrics_capped"] is False
+    assert perf["total_trades"] == 0
+    assert perf["max_drawdown"] == pytest.approx(0.0)
+    assert "metrics_capped" not in perf

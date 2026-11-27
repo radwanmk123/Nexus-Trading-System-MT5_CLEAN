@@ -16,9 +16,12 @@
 #   Redis nexus:strategy:active:* absent while Active (Live)=0
 #   GET  /api/system/reconcile         -> diff=0, ok=true, mismatches=0
 #        (journal is auto-synced for every traded symbol before reconcile)
-#   GET  /api/traders/performance/ml   -> metrics_capped=true at Sharpe 10.00
+#   GET  /api/traders/performance/ml   -> metrics_source=live_account
+#        Sharpe/Sortino/DD are computed from closed MT5 trades (6 automl trades);
+#        in-sample numbers live under backtest_metrics.source=in_sample_backtest_cache
 #   GET  /api/traders/signals/recent/{ml,dl,rl}
 #        -> one row per content signature; no BACKTEST rows
+#   Dashboard /dashboard/models badge is "Live trades", not "Metrics capped"
 param([int]$Port = 9001)
 $ErrorActionPreference = 'Stop'
 $conn = Get-NetTCPConnection -LocalPort $Port -State Listen | Select-Object -First 1

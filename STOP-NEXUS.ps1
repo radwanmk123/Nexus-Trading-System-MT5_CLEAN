@@ -8,9 +8,10 @@ param()
 #   * DuckDB files and backups under data\: trades, execution journal,
 #     the 5 corrected PnL values and both backup copies;
 #   * model pickles under models_store\: fitted models and their persisted
-#     performance values (clamp boundaries are detected on the next read,
-#     so the metrics_capped badge returns without retraining);
-#   * dashboard\.next: the built page containing the Metrics capped badge.
+#     in-sample backtest values, which are now read ONLY as backtest_metrics
+#     and never presented as account performance;
+#   * dashboard TSX source: the "Live trades" badge is recompiled from source
+#     (or from dashboard\.next when a production build is being served).
 # The next START-NEXUS reloads every 2026-11-27/28 code fix from disk and
 # reuses that same state. In-memory-only caches (recent signal list and the
 # journal-sync TTL map) are intentionally rebuilt on the next start; they
@@ -131,5 +132,5 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "`nNEXUS stopped. Redis AOF/RDB and Docker volume were not deleted." -ForegroundColor Green
 Write-Host 'Strategy registry, reconcile flags, DuckDB trades/journal, model pickles and' -ForegroundColor Green
-Write-Host 'the built dashboard badge are intact for the next start.' -ForegroundColor Green
+Write-Host 'the dashboard Live-trades badge source are intact for the next start.' -ForegroundColor Green
 Write-Host 'To start again, double-click START-NEXUS.bat (fresh code is loaded from disk).' -ForegroundColor Green

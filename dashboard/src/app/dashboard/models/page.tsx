@@ -42,7 +42,7 @@ interface ModelPerformance {
   train_samples: number;
   last_trained: string;
   training_time_sec: number;
-  metrics_capped?: boolean;
+  metrics_source?: string;
   equity_curve: number[];
   recent_signals: Array<{
     direction: string;
@@ -137,12 +137,20 @@ function ModelPanel({ perf, accentColor, modelKey, training, onTrain }: {
             <AlertCircle className="h-3 w-3" /> Not Trained
           </span>
         )}
-        {perf.metrics_capped && (
+        {perf.metrics_source === 'live_account' && (
+          <span
+            className="flex items-center gap-1 text-[10px] text-neon-green bg-bg-card px-2 py-0.5 rounded border border-neon-green/30"
+            title="Sharpe, Sortino, drawdown and trades are computed from closed MT5 trades — not from the training/backtest cache."
+          >
+            <CheckCircle2 className="h-3 w-3" /> Live trades
+          </span>
+        )}
+        {perf.metrics_source === 'unavailable' && (
           <span
             className="flex items-center gap-1 text-[10px] text-neon-gold bg-bg-card px-2 py-0.5 rounded border border-neon-gold/30"
-            title="Raw metrics exceeded display bounds and were capped (Sharpe/Sortino ±10, Max DD floor -0.01%)."
+            title="Trade history could not be read; metrics are zero, not cached backtest values."
           >
-            <AlertCircle className="h-3 w-3" /> Metrics capped
+            <AlertCircle className="h-3 w-3" /> No trade data
           </span>
         )}
         <div className="flex-1" />
