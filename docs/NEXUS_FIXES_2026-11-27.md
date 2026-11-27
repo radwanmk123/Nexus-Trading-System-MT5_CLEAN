@@ -268,7 +268,9 @@ STOP-NEXUS.bat
 ```
 
 - **الاسم:** `docs(ops): document all fixes and restart persistence`
-- **Hash:** `8ffbe7adec0c54af128ff9d44d13c07b750134e8`
+- **Hash:** `c9aa9d550dc5527a77924913eb192bac11d52e8e`
+  (أُضيف هذا الرقم في commit توثيقي لاحق؛ لا يمكن للـ commit أن يحتوي على
+  hash نفسه داخل ملفاته.)
 
 ملاحظة شفافة: العمل السابق غير المرتبط في `services/nexus_ml/traders_api.py`
 (D-05/_json_safe/training snapshot…) بقي **غير مُضاف** في commit 3، وكذلك
