@@ -189,8 +189,10 @@
    استخدامها.
 3. **بيانات DuckDB/التداول**: ملفات `data\` والنسخ الاحتياطية تحت
    `data\backups\` تبقى على القرص؛ إصلاح reconcile مكتوب داخلها.
-4. تم فعلياً قتل عمليات `nexus-agents` و`nexus-ml` وإعادة تشغيلها، وظهرت
-   القيم المُصحّحة في الواجهة بعد الإقلاع → التحقق عملي لا نظري فقط.
+4. تم فعلياً قتل عمليات `nexus-agents` و`nexus-ml` و`nexus-data` واللوحة
+   وإعادة تشغيلها، وظهرت القيم المُصحّحة في الواجهة بعد كل إقلاع
+   (`count=73`, `diff=0`, `metrics_capped=true`, شارة اللوحة) → التحقق عملي
+   لا نظري فقط.
 
 ## 7) النسخ الاحتياطية والتراجع
 
@@ -201,9 +203,11 @@
 `nexus:strategy:*` من ملف JSON الاحتياطي قبل التشغيل التالي. لا يُنصح بالتراجع عن
 الكود لأنه يُعيد مشاكل التكرار والـ PnL الخاطئ.
 
-## 8) محتوى الـ commit
+## 8) الـ commits ومحتواها (كامل)
 
-الملفات المدرجة في الـ commit (بدون تعديلات سابقة غير مرتبطة مثل `rl_trader.py`
+### commit 1 — الأساس
+
+الملفات المدرجة (بدون تعديلات سابقة غير مرتبطة مثل `rl_trader.py`
 أو `docs/PROGRESS_LOG.md`):
 
 ```
@@ -223,10 +227,10 @@ STOP-NEXUS.ps1
 STOP-NEXUS.bat
 ```
 
-عنوان الـ commit الأول:
-`fix(strategy-lab): stabilize research lab metrics and dedupe registry`
+- **الاسم:** `fix(strategy-lab): stabilize research lab metrics and dedupe registry`
+- **Hash:** `60f2fd3a7fb6574ab6842c63e0517c213a1adc03`
 
-### commit متابعة لحل `missing_in_mt5` نهائياً
+### commit 2 — حل `missing_in_mt5` نهائياً
 
 ```
 services/nexus_data/duckdb_store.py
@@ -234,8 +238,72 @@ services/nexus_data/main.py
 docs/NEXUS_FIXES_2026-11-27.md   (تحديث التوثيق)
 ```
 
-عنوانه:
-`fix(reconcile): auto-sync MT5 journal for every traded symbol`
+- **الاسم:** `fix(reconcile): auto-sync MT5 journal for every traded symbol`
+- **Hash:** `6ed10c6e1c47fc0cff5514c04b6ee54b61a157c2`
+- النتيجة: `GET /api/system/reconcile` → `mismatches=[]`, `diff=0.0`, `ok=true`,
+  و`auto_trade=true` دون أي تجاوز لشروط الأمان.
 
-بعد هذا الإصلاح، `GET /api/system/reconcile` → `mismatches=[]`, `diff=0.0`,
-`ok=true`، و`auto_trade=true` دون أي تجاوز لشروط الأمان.
+### commit 3 — تكرار الإشارات وعلم القصّ
+
+```
+services/nexus_ml/traders/base_trader.py
+services/nexus_ml/traders_api.py   (فقط الـhunks الخاصة بـdedupe، لا العمل السابق)
+dashboard/src/app/dashboard/models/page.tsx
+docs/NEXUS_FIXES_2026-11-27.md
+tests/test_agents/test_signal_dedupe_and_metrics_flag.py  (جديد)
+```
+
+- **الاسم:** `fix(traders): dedupe live signals and expose capped metrics`
+- **Hash:** `ceef5120437e8a9ed1ba43360d5ed60d81c4923a`
+
+### commit 4 — التوثيق الشامل وتحديث سكربتات التشغيل
+
+```
+docs/NEXUS_FIXES_2026-11-27.md
+restart_nexus_service.ps1
+START-NEXUS.ps1
+START-NEXUS.bat
+STOP-NEXUS.ps1
+STOP-NEXUS.bat
+```
+
+- **الاسم:** `docs(ops): document all fixes and restart persistence`
+- **Hash:** `8ffbe7adec0c54af128ff9d44d13c07b750134e8`
+
+ملاحظة شفافة: العمل السابق غير المرتبط في `services/nexus_ml/traders_api.py`
+(D-05/_json_safe/training snapshot…) بقي **غير مُضاف** في commit 3، وكذلك
+`services/nexus_ml/traders/rl_trader.py`. ملف `ops/agent/AGENT-WORKLOG.md` كان
+موجوداً في الـindex قبل العملية وأُعيد إلى حالته الأصلية `AM` بعد كل commit.
+لم يحدث أي `push`.
+
+## 9) خلاصة شاملة: ما أُصلح وما لم يُصلح
+
+| المجال | الحالة | الدليل |
+|---|---|---|
+| مقاييس ML وإشارات XAUUSD | ✅ أُصلح | PnL بالدولار الصحيح، عتبة `0.50`، قصّ آمن + `metrics_capped`، dedupe حسب المحتوى |
+| مانع التداول الآلي reconcile | ✅ أُصلح | 5 قيم PnL مطابقة لـMT5 + journal تلقائي لكل رمز؛ `diff=0`, `mismatches=0`, `auto_trade=true` |
+| Strategy Research Lab | ✅ أُصلح | 986 → 73 فكرة فريدة، بصمة ثابتة، تقييم على الإطار الأساسي، حذف مفتاح `active` القديم |
+| لوحة النماذج | ✅ أُصلح | إشارة واحدة لكل تنبؤ + شارة **Metrics capped**؛ البناء تم بنجاح |
+| سكربتات التشغيل/الإيقاف | ✅ حُدّثت | أوامر تحقق صريحة لكل منفذ + بيان المثابرة |
+| تسريب الـbacktest (أرقام XGB) | ⚠️ لم يُبحث | خارج نطاق الخيار الذي اخترته؛ أُوثّق فقط |
+| HMM المتحلل إلى حالة واحدة | ⚠️ لم يُصلح | خارج نطاق الخيار الذي اخترته؛ أُوثّق فقط |
+| LSTM بانتظار 20 شمعة حية | ⚠️ لم يُصلح | خارج نطاق الخيار الذي اخترته؛ أُوثّق فقط |
+
+## 10) مصفوفة المثابرة بعد إعادة التشغيل
+
+| العنصر | مكان الحفظ | بعد `STOP-NEXUS` ثم `START-NEXUS` |
+|---|---|---|
+| كل كود Python | القرص + Git | يُحمّل من القرص تلقائياً؛ لا build مطلوب |
+| سجل الاستراتيجيات | Redis AOF/volume | يبقى (`count=73`) |
+| علم `nexus:reconcile:auto_paused` | Redis | يبقى `None`، و`auto_trade=true` |
+| الصفقات وjournal MT5 | `data\*.duckdb` + backups | تبقى؛ الإصلاحات مكتوبة داخلها |
+| الموديلات والمقاييس | `models_store\*.pkl` | تبقى؛ `metrics_capped` يُستنتج من حدود القصّ عند القراءة |
+| شارة اللوحة | `dashboard\.next\BUILD_ID` | تبقى؛ أُعيد البناء بعد تعديل TSX |
+| قائمة الإشارات الأخيرة | ذاكرة العملية فقط | تُعاد عند أول دورة `predict` (مؤقت) |
+| خريطة TTL لمزامنة الـjournal | ذاكرة العملية فقط | تُملأ عند أول `reconcile` (مؤقت) |
+
+**الإجابة المباشرة:** نعم، كل الإصلاحات الدائمة محفوظة بعد إعادة التشغيل.
+الحالتان المؤقتتان في الجدول أعلاه تُعاد توليدهما تلقائياً ولا تحتويان على
+بيانات مستخدم. تم فعلياً إعادة تشغيل `nexus-data :9001` و`nexus-ml :9003`
+واللوحة `:3100`، وسبق إعادة تشغيل `nexus-agents :9004`، وظهرت القيم المصححة
+بعد كل إقلاع.

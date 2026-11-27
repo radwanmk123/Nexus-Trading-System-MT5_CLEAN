@@ -10,10 +10,15 @@
 # Fresh-code reload: killing the child makes run.py respawn it with the latest
 # code from disk. Give nexus-agents ~5 min to load models before checking
 # http://127.0.0.1:9004/api/strategies. Redis/DuckDB data is not touched.
-# 2026-11-27: Strategy Lab fix validation — after respawn verify:
+# 2026-11-27/28: full fix-set validation — after respawn verify:
 #   GET  /api/strategies               -> count=73 (deduped registry)
 #   POST /api/strategies/{id}/reevaluate -> evaluation_source=sltp_backtester
 #   Redis nexus:strategy:active:* absent while Active (Live)=0
+#   GET  /api/system/reconcile         -> diff=0, ok=true, mismatches=0
+#        (journal is auto-synced for every traded symbol before reconcile)
+#   GET  /api/traders/performance/ml   -> metrics_capped=true at Sharpe 10.00
+#   GET  /api/traders/signals/recent/{ml,dl,rl}
+#        -> one row per content signature; no BACKTEST rows
 param([int]$Port = 9001)
 $ErrorActionPreference = 'Stop'
 $conn = Get-NetTCPConnection -LocalPort $Port -State Listen | Select-Object -First 1

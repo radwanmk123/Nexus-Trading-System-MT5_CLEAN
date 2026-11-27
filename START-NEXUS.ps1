@@ -1,17 +1,27 @@
 [CmdletBinding()]
 param()
 
-# 2026-11-27 — fresh-code restart notes (all fixes persist):
-# * This script always loads the current code from disk, including the
-#   Strategy Research Lab fixes (dedupe/fingerprint, timeframe-aware
-#   evaluation, symbol-aware XAUUSD sizing, stale active-key cleanup) and
-#   the metrics/signals/reconcile fixes. No rebuild of Python code is needed.
+# 2026-11-27/28 — fresh-code restart notes (all fixes persist):
+# * This script always loads the current code from disk, including:
+#   - Strategy Research Lab: stable fingerprint dedupe, timeframe-aware
+#     evaluation, symbol-aware XAUUSD sizing, stale active-key cleanup;
+#   - ML metrics/signals: honest XAUUSD PnL, confidence 0.50, signal dedupe
+#     by content signature, metrics_capped flag + dashboard badge;
+#   - reconcile: MT5 journal auto-sync for every traded symbol before each
+#     check (XAUUSDs vs XAUUSD no longer causes false missing_in_mt5).
+#   Python needs no build. The dashboard TSX change is already built into
+#   dashboard\.next\BUILD_ID; rebuild with `npm run build` only after editing TSX.
 # * Redis state (strategy registry, reconcile auto-pause flag) lives in the
-#   retained Docker volume/AOF; DuckDB trade data lives in data\. Both
-#   survive STOP-NEXUS.ps1 and are read again on the next start.
+#   retained Docker volume/AOF; DuckDB trade/journal data lives in data\.
+#   Model pickles under models_store\ also persist on disk. All survive
+#   STOP-NEXUS.ps1 and are read again on the next start.
+# * In-memory-only state is rebuilt on start: recent signal lists regenerate
+#   from the next predict cycle, and the journal-sync TTL map refills on the
+#   first reconcile. No user data depends on those in-memory caches.
 # * Single service refresh instead of a full stack restart:
 #   restart_nexus_service.ps1 -Port 9004 (agents/Strategy Lab)
 #   restart_nexus_service.ps1 -Port 9003 (ML)
+#   restart_nexus_service.ps1 -Port 9001 (nexus-data / reconcile journal)
 #   Ensure nexus-agents finishes its ~5 minute model load before health checks.
 # Note: the I-022 Redis/WSL/MT5-session hardening below is kept intact.
 
@@ -297,11 +307,15 @@ Write-Host 'Risk health: http://127.0.0.1:9006/health'
 Write-Host 'Executor health: http://127.0.0.1:9007/health'
 Write-Host 'Monitor health: http://127.0.0.1:9008/health'
 Write-Host "Logs: $Logs"
-Write-Host "`nFresh-code restart check (2026-11-27 fixes):" -ForegroundColor Cyan
+Write-Host "`nFresh-code restart check (all 2026-11-27/28 fixes):" -ForegroundColor Cyan
 Write-Host '  Strategy Lab: http://127.0.0.1:9000/api/strategies (expect count=73, no duplicate variant names)'
+Write-Host '  Strategy Lab: POST /api/strategies/{id}/reevaluate -> evaluation_source=sltp_backtester'
 Write-Host '  Agents health: http://127.0.0.1:9004/health (allow ~5 min for model load)'
 Write-Host '  ML health: http://127.0.0.1:9003/health'
+Write-Host '  ML metrics: GET /api/traders/performance/ml -> metrics_capped=true at Sharpe 10.00'
+Write-Host '  ML signals: GET /api/traders/signals/recent/ml -> one row per content signature, no BACKTEST'
 Write-Host '  Mode/reconcile: GET /api/system/mode -> auto_trade=true, reconcile_paused=null'
+Write-Host '  Reconcile: GET /api/system/reconcile -> diff=0, ok=true, mismatches=0'
 Write-Host "`nTrading mode is PAPER. Use STOP-NEXUS.bat for a managed shutdown." -ForegroundColor Green
 Write-Host 'Data persistence: Redis AOF/volume and data\*.duckdb are retained; only processes restart.' -ForegroundColor Green
 try { Start-Process 'http://127.0.0.1:3100' } catch { Write-Host 'Open http://127.0.0.1:3100 in your browser.' -ForegroundColor Yellow }
