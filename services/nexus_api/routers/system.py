@@ -43,6 +43,8 @@ class SwitchModeRequest(BaseModel):
 class ModeResponse(BaseModel):
     mode: TradingMode
     auto_trade: bool
+    kill_switch: bool = False
+    session_ttl_sec: int | None = None
     # D-03: set when reconcile() reports |diff| > $0.01 — honest surfacing.
     reconcile_paused: str | None = None
     reconcile_diff: float | None = None
@@ -80,6 +82,18 @@ async def kill_switch(
     return {"status": "kill_switch_activated", "reason": body.reason}
 
 
+@router.post("/kill-switch/reset", status_code=status.HTTP_200_OK)
+async def reset_kill_switch(
+    body: KillSwitchRequest,
+    redis: RedisClient = Depends(get_redis),
+) -> dict[str, str]:
+    """Clear kill-switch state after operator confirmation."""
+    verify_pin(body.pin)
+    await redis.cache_delete("system:kill_switch")
+    await logger.awarning("KILL_SWITCH reset", reason=body.reason)
+    return {"status": "kill_switch_reset", "reason": body.reason}
+
+
 @router.post("/toggle-auto-trade")
 async def toggle_auto_trade(
     body: ToggleAutoTradeRequest,
@@ -108,6 +122,12 @@ async def get_mode(
         pass
 
     auto_trade = await redis.cache_get("system:auto_trade")
+    kill_switch = False
+    try:
+        raw_kill = await redis.cache_get("system:kill_switch")
+        kill_switch = bool(raw_kill) if not isinstance(raw_kill, dict) else bool(raw_kill.get("active", True))
+    except Exception:
+        kill_switch = False
 
     # D-03: reconcile failure forces AUTO=false server-side (not UI-only).
     reconcile_paused: str | None = None
@@ -135,6 +155,7 @@ async def get_mode(
     return {
         "mode": mode,
         "auto_trade": bool(auto_trade) if auto_trade is not None else True,
+        "kill_switch": bool(kill_switch),
         "session_ttl_sec": session_ttl,
         "reconcile_paused": reconcile_paused,
         "reconcile_diff": reconcile_diff,
@@ -171,7 +192,39 @@ async def switch_mode(
     await logger.ainfo("mode.switched", mode=body.mode)
 
     auto_trade = await redis.cache_get("system:auto_trade")
-    return {"mode": body.mode, "auto_trade": bool(auto_trade) if auto_trade is not None else False}
+    kill_switch = False
+    try:
+        raw_kill = await redis.cache_get("system:kill_switch")
+        kill_switch = bool(raw_kill) if not isinstance(raw_kill, dict) else bool(raw_kill.get("active", True))
+    except Exception:
+        kill_switch = False
+    reconcile_paused: str | None = None
+    reconcile_diff: float | None = None
+    try:
+        raw_paused = await redis.r.get("nexus:reconcile:auto_paused")
+        if raw_paused:
+            reconcile_paused = str(raw_paused)
+            auto_trade = False
+            try:
+                reconcile_diff = float(reconcile_paused.split("=", 1)[1])
+            except Exception:
+                reconcile_diff = None
+    except Exception:
+        pass
+    session_ttl = None
+    try:
+        ttl = await redis.r.ttl(f"{REDIS_KEY_PREFIX}session:state")
+        session_ttl = int(ttl) if ttl and ttl > 0 else None
+    except Exception:
+        session_ttl = None
+    return {
+        "mode": body.mode,
+        "auto_trade": bool(auto_trade) if auto_trade is not None else False,
+        "kill_switch": bool(kill_switch),
+        "session_ttl_sec": session_ttl,
+        "reconcile_paused": reconcile_paused,
+        "reconcile_diff": reconcile_diff,
+    }
 
 
 @router.get("/reconcile")

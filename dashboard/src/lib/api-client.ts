@@ -590,8 +590,23 @@ class ApiClient {
     return wrap(data);
   }
 
+  async getSystemMode(): Promise<ApiResponse<Record<string, unknown>>> {
+    const res = await this.fetchPath('/api/system/mode');
+    const data = await this.parseOk<Record<string, unknown>>(res);
+    return wrap(data);
+  }
+
   async systemKillSwitch(pin: string, reason = 'manual kill-switch'): Promise<ApiResponse<Record<string, unknown>>> {
     const res = await this.fetchPath('/api/system/kill-switch', {
+      method: 'POST',
+      body: JSON.stringify({ pin, reason }),
+    });
+    const data = await this.parseOk<Record<string, unknown>>(res);
+    return wrap(data);
+  }
+
+  async systemResetKillSwitch(pin: string, reason = 'manual reset'): Promise<ApiResponse<Record<string, unknown>>> {
+    const res = await this.fetchPath('/api/system/kill-switch/reset', {
       method: 'POST',
       body: JSON.stringify({ pin, reason }),
     });

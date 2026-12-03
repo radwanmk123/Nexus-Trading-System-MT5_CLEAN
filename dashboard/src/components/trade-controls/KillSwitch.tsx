@@ -7,9 +7,6 @@ import { apiClient } from '@/lib/api-client';
 import { ShieldAlert, ShieldCheck, X, AlertTriangle } from 'lucide-react';
 import { useState, useCallback, useRef } from 'react';
 
-// PIN stored as env var on dashboard side; falls back to default so it's not hardcoded in source
-const KILL_PIN = process.env.NEXT_PUBLIC_KILL_PIN ?? '0000';
-
 interface KillSwitchProps {
   compact?: boolean;
 }
@@ -17,11 +14,12 @@ interface KillSwitchProps {
 type DialogStep = 'confirm' | 'pin';
 
 export function KillSwitch({ compact = false }: KillSwitchProps) {
-  const { isKilled, activateKillSwitch, deactivateKillSwitch } = useDashboardStore();
+  const { isKilled, activateKillSwitch, deactivateKillSwitch, setAutoTrade } = useDashboardStore();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [step, setStep] = useState<DialogStep>('confirm');
   const [pin, setPin] = useState('');
-  const [pinError, setPinError] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [mode, setMode] = useState<'kill' | 'reactivate'>('kill');
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -29,7 +27,7 @@ export function KillSwitch({ compact = false }: KillSwitchProps) {
     setMode(action);
     setStep('confirm');
     setPin('');
-    setPinError(false);
+    setPinError(null);
     setDialogOpen(true);
   }, []);
 
@@ -38,29 +36,51 @@ export function KillSwitch({ compact = false }: KillSwitchProps) {
     setTimeout(() => inputRef.current?.focus(), 80);
   }, []);
 
-  const handleConfirmPIN = useCallback(() => {
-    if (pin !== KILL_PIN) {
-      setPinError(true);
-      setPin('');
+  const refreshSystemState = useCallback(async () => {
+    try {
+      const res = await apiClient.getSystemMode();
+      const d = res.data as Record<string, unknown>;
+      if (d.kill_switch === true) activateKillSwitch();
+      else if (d.kill_switch === false) deactivateKillSwitch();
+      if (typeof d.auto_trade === 'boolean') setAutoTrade(d.auto_trade);
+    } catch {
+      /* ignore; local optimistic state already updated */
+    }
+  }, [activateKillSwitch, deactivateKillSwitch, setAutoTrade]);
+
+  const handleConfirmPIN = useCallback(async () => {
+    if (!pin) {
+      setPinError('PIN required');
       return;
     }
-    if (mode === 'kill') {
-      activateKillSwitch();
-      apiClient.systemKillSwitch(pin, 'manual kill-switch from dashboard').catch(() => undefined);
-    } else {
-      deactivateKillSwitch();
-      apiClient.systemToggleAutoTrade(false).catch(() => undefined);
+    setSubmitting(true);
+    setPinError(null);
+    try {
+      if (mode === 'kill') {
+        await apiClient.systemKillSwitch(pin, 'manual kill-switch from dashboard');
+        activateKillSwitch();
+      } else {
+        await apiClient.systemResetKillSwitch(pin, 'manual reset from dashboard');
+        deactivateKillSwitch();
+      }
+      await refreshSystemState();
+      setDialogOpen(false);
+      setPin('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Invalid PIN or request failed';
+      setPinError(msg);
+      setPin('');
+    } finally {
+      setSubmitting(false);
     }
-    setDialogOpen(false);
-    setPin('');
-  }, [pin, mode, activateKillSwitch, deactivateKillSwitch]);
+  }, [pin, mode, activateKillSwitch, deactivateKillSwitch, refreshSystemState]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.key === 'Enter') handleConfirmPIN();
-      if (e.key === 'Escape') setDialogOpen(false);
+      if (e.key === 'Enter') void handleConfirmPIN();
+      if (e.key === 'Escape' && !submitting) setDialogOpen(false);
     },
-    [handleConfirmPIN],
+    [handleConfirmPIN, submitting],
   );
 
   function KillDialog() {
@@ -74,8 +94,9 @@ export function KillSwitch({ compact = false }: KillSwitchProps) {
           )}
         >
           <button
-            onClick={() => setDialogOpen(false)}
-            className="absolute top-3 right-3 text-text-muted hover:text-text-primary transition-colors"
+            onClick={() => !submitting && setDialogOpen(false)}
+            className="absolute top-3 right-3 text-text-muted hover:text-text-primary transition-colors disabled:opacity-50"
+            disabled={submitting}
           >
             <X className="h-4 w-4" />
           </button>
@@ -110,14 +131,16 @@ export function KillSwitch({ compact = false }: KillSwitchProps) {
               <div className="flex gap-2">
                 <button
                   onClick={() => setDialogOpen(false)}
-                  className="flex-1 rounded-lg py-2.5 text-sm font-medium border border-border-primary text-text-secondary hover:text-text-primary transition-colors"
+                  disabled={submitting}
+                  className="flex-1 rounded-lg py-2.5 text-sm font-medium border border-border-primary text-text-secondary hover:text-text-primary transition-colors disabled:opacity-60"
                 >
                   Cancel
                 </button>
                 <button
                   onClick={handleAdvanceToPIN}
+                  disabled={submitting}
                   className={cn(
-                    'flex-1 rounded-lg py-2.5 text-sm font-bold uppercase tracking-wider transition-all',
+                    'flex-1 rounded-lg py-2.5 text-sm font-bold uppercase tracking-wider transition-all disabled:opacity-60',
                     isKillMode
                       ? 'bg-neon-red/20 border border-neon-red text-neon-red hover:bg-neon-red/30'
                       : 'bg-neon-green/20 border border-neon-green text-neon-green hover:bg-neon-green/30',
@@ -133,39 +156,41 @@ export function KillSwitch({ compact = false }: KillSwitchProps) {
           {step === 'pin' && (
             <>
               <p className="text-xs text-text-secondary text-center mb-4">
-                Enter your 4-digit PIN to confirm.
+                Enter PIN to confirm.
               </p>
               <div className="mb-4">
                 <input
                   ref={inputRef}
                   type="password"
-                  maxLength={4}
+                  maxLength={12}
                   value={pin}
-                  onChange={(e) => { setPin(e.target.value); setPinError(false); }}
+                  onChange={(e) => { setPin(e.target.value); setPinError(null); }}
                   onKeyDown={handleKeyDown}
-                  placeholder="• • • •"
+                  placeholder="PIN"
                   className={cn(
-                    'w-full rounded-lg bg-bg-input border px-4 py-3 text-center text-lg font-mono tracking-[0.5em]',
+                    'w-full rounded-lg bg-bg-input border px-4 py-3 text-center text-lg font-mono tracking-[0.3em]',
                     'focus:outline-none transition-colors',
                     pinError
                       ? 'border-neon-red text-neon-red'
                       : 'border-border-primary text-text-primary focus:border-neon-purple/60',
                   )}
+                  disabled={submitting}
                 />
                 {pinError && (
-                  <p className="text-xs text-neon-red mt-1 text-center">Invalid PIN</p>
+                  <p className="text-xs text-neon-red mt-1 text-center">{pinError}</p>
                 )}
               </div>
               <button
-                onClick={handleConfirmPIN}
+                onClick={() => void handleConfirmPIN()}
+                disabled={submitting}
                 className={cn(
-                  'w-full rounded-lg py-3 text-sm font-bold uppercase tracking-wider transition-all',
+                  'w-full rounded-lg py-3 text-sm font-bold uppercase tracking-wider transition-all disabled:opacity-60',
                   isKillMode
                     ? 'bg-neon-red/20 border border-neon-red text-neon-red hover:bg-neon-red/30 hover:shadow-neon-red'
                     : 'bg-neon-green/20 border border-neon-green text-neon-green hover:bg-neon-green/30 hover:shadow-neon-green',
                 )}
               >
-                {isKillMode ? 'CONFIRM KILL' : 'REACTIVATE'}
+                {submitting ? '...' : isKillMode ? 'CONFIRM KILL' : 'REACTIVATE'}
               </button>
             </>
           )}

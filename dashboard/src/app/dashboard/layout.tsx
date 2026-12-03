@@ -39,13 +39,14 @@ function GatewaySettingsHydrator() {
     let cancelled = false;
     (async () => {
       try {
-        const [settingsRes, positionsRes] = await Promise.all([
+        const [settingsRes, positionsRes, modeRes] = await Promise.all([
           apiClient.getSettings(),
           apiClient.getPositionsSnapshot().catch(() => null),
+          apiClient.getSystemMode().catch(() => null),
         ]);
         if (cancelled) return;
 
-        const d = settingsRes.data;
+        const d = settingsRes.data || {};
         const sym = d.default_symbol;
         if (typeof sym === 'string' && sym.length >= 4) {
           useDashboardStore.getState().setSymbol(sym.toUpperCase().replace(/\//g, ''));
@@ -54,12 +55,32 @@ function GatewaySettingsHydrator() {
         if (typeof tf === 'string') {
           useDashboardStore.getState().setTimeframe(tf as Timeframe);
         }
-        const modeRaw = d.trading_mode;
-        const modeStr = typeof modeRaw === 'string' ? modeRaw.toLowerCase() : '';
-        if (modeStr === 'live') useDashboardStore.getState().setMode('LIVE');
-        if (modeStr === 'paper') useDashboardStore.getState().setMode('PAPER');
-        if (typeof d.auto_trade_enabled === 'boolean') {
-          useDashboardStore.getState().setAutoTrade(d.auto_trade_enabled);
+
+        // Execution state is authoritative from /api/system/mode.
+        const modeData = modeRes?.data as Record<string, unknown> | undefined;
+        if (modeData) {
+          const rawMode = String(modeData.mode || '').toLowerCase();
+          if (rawMode === 'live') useDashboardStore.getState().setMode('LIVE');
+          else if (rawMode === 'paper') useDashboardStore.getState().setMode('PAPER');
+          else if (rawMode === 'backtest') useDashboardStore.getState().setMode('BACKTEST' as TradingMode);
+          else if (rawMode === 'shadow') useDashboardStore.getState().setMode('SHADOW' as TradingMode);
+          if (typeof modeData.auto_trade === 'boolean') {
+            useDashboardStore.getState().setAutoTrade(modeData.auto_trade);
+          }
+          if (modeData.kill_switch === true) {
+            useDashboardStore.getState().activateKillSwitch();
+          } else if (modeData.kill_switch === false) {
+            useDashboardStore.getState().deactivateKillSwitch();
+          }
+        } else {
+          // Fallback only when system mode endpoint is unavailable.
+          const modeRaw = d.trading_mode;
+          const modeStr = typeof modeRaw === 'string' ? modeRaw.toLowerCase() : '';
+          if (modeStr === 'live') useDashboardStore.getState().setMode('LIVE');
+          if (modeStr === 'paper') useDashboardStore.getState().setMode('PAPER');
+          if (typeof d.auto_trade_enabled === 'boolean') {
+            useDashboardStore.getState().setAutoTrade(d.auto_trade_enabled);
+          }
         }
 
         if (positionsRes?.data?.account) {
@@ -97,9 +118,17 @@ const NAV_ITEMS = [
 function LiveConfirmModal({
   onConfirm,
   onCancel,
+  pin,
+  setPin,
+  error,
+  submitting,
 }: {
   onConfirm: () => void;
   onCancel: () => void;
+  pin: string;
+  setPin: (v: string) => void;
+  error: string | null;
+  submitting: boolean;
 }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
@@ -107,7 +136,7 @@ function LiveConfirmModal({
         <div className="flex items-center gap-2 px-4 py-3 border-b border-border-primary">
           <AlertTriangle className="h-4 w-4 text-neon-red shrink-0" />
           <span className="text-sm font-bold text-neon-red">{t('liveConfirmTitle')}</span>
-          <button onClick={onCancel} className="ml-auto text-text-muted hover:text-text-primary">
+          <button onClick={onCancel} className="ml-auto text-text-muted hover:text-text-primary" disabled={submitting}>
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -125,19 +154,33 @@ function LiveConfirmModal({
               {t('liveConfirmNote2')}
             </li>
           </ul>
+          <div>
+            <label className="block text-[11px] text-text-muted mb-1">PIN</label>
+            <input
+              type="password"
+              value={pin}
+              onChange={(e) => setPin(e.target.value)}
+              placeholder="Enter PIN"
+              className="w-full rounded-lg bg-bg-input border border-border-primary px-3 py-2 text-sm text-text-primary focus:outline-none"
+              disabled={submitting}
+            />
+            {error && <p className="mt-1 text-[11px] text-neon-red">{error}</p>}
+          </div>
         </div>
         <div className="flex gap-2 px-4 pb-4">
           <button
             onClick={onCancel}
             className="flex-1 px-3 py-2 rounded-lg text-xs font-medium bg-bg-secondary border border-border-primary text-text-secondary hover:text-text-primary transition-all"
+            disabled={submitting}
           >
             {t('cancel')}
           </button>
           <button
             onClick={onConfirm}
-            className="flex-1 px-3 py-2 rounded-lg text-xs font-bold bg-neon-red/10 border border-neon-red/40 text-neon-red hover:bg-neon-red/20 transition-all"
+            className="flex-1 px-3 py-2 rounded-lg text-xs font-bold bg-neon-red/10 border border-neon-red/40 text-neon-red hover:bg-neon-red/20 transition-all disabled:opacity-60"
+            disabled={submitting}
           >
-            {t('confirmLive')}
+            {submitting ? '...' : t('confirmLive')}
           </button>
         </div>
       </div>
@@ -151,33 +194,70 @@ function ModeToggle() {
   const [open, setOpen] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [livePin, setLivePin] = useState('');
+  const [liveError, setLiveError] = useState<string | null>(null);
 
-  const syncModeToBackend = useCallback(async (newMode: TradingMode) => {
-    setSyncing(true);
+  const refreshFromServer = useCallback(async () => {
     try {
-      await apiClient.systemSwitchMode(newMode === 'LIVE' ? 'live' : 'paper');
+      const res = await apiClient.getSystemMode();
+      const d = res.data as Record<string, unknown>;
+      const rawMode = String(d.mode || '').toLowerCase();
+      if (rawMode === 'live') setMode('LIVE');
+      else if (rawMode === 'paper') setMode('PAPER');
+      else if (rawMode === 'backtest') setMode('BACKTEST' as TradingMode);
+      else if (rawMode === 'shadow') setMode('SHADOW' as TradingMode);
+      if (typeof d.auto_trade === 'boolean') useDashboardStore.getState().setAutoTrade(d.auto_trade);
+      if (d.kill_switch === true) useDashboardStore.getState().activateKillSwitch();
+      else if (d.kill_switch === false) useDashboardStore.getState().deactivateKillSwitch();
     } catch {
-      /* gateway offline — UI mode still applies locally */
+      /* keep current UI state if gateway unavailable */
+    }
+  }, [setMode]);
+
+  const syncModeToBackend = useCallback(async (newMode: TradingMode, pin?: string) => {
+    const previous = useDashboardStore.getState().mode;
+    setSyncing(true);
+    setLiveError(null);
+    try {
+      await apiClient.systemSwitchMode(newMode === 'LIVE' ? 'live' : 'paper', pin);
+      await refreshFromServer();
+      return true;
+    } catch (err) {
+      setMode(previous);
+      await refreshFromServer();
+      const msg = err instanceof Error ? err.message : 'Mode switch failed';
+      setLiveError(msg);
+      return false;
     } finally {
       setSyncing(false);
     }
-  }, []);
+  }, [refreshFromServer, setMode]);
 
-  const handleSelectPaper = () => {
+  const handleSelectPaper = async () => {
+    const previous = mode;
     setMode('PAPER');
     setOpen(false);
-    syncModeToBackend('PAPER');
+    const ok = await syncModeToBackend('PAPER');
+    if (!ok) setMode(previous);
   };
 
   const handleRequestLive = () => {
     setOpen(false);
+    setLivePin('');
+    setLiveError(null);
     setShowConfirm(true);
   };
 
-  const handleConfirmLive = () => {
-    setShowConfirm(false);
+  const handleConfirmLive = async () => {
+    const previous = mode;
     setMode('LIVE');
-    syncModeToBackend('LIVE');
+    const ok = await syncModeToBackend('LIVE', livePin);
+    if (ok) {
+      setShowConfirm(false);
+      setLivePin('');
+    } else {
+      setMode(previous);
+    }
   };
 
   return (
@@ -185,7 +265,11 @@ function ModeToggle() {
       {showConfirm && (
         <LiveConfirmModal
           onConfirm={handleConfirmLive}
-          onCancel={() => setShowConfirm(false)}
+          onCancel={() => { if (!syncing) { setShowConfirm(false); setLiveError(null); } }}
+          pin={livePin}
+          setPin={setLivePin}
+          error={liveError}
+          submitting={syncing}
         />
       )}
 

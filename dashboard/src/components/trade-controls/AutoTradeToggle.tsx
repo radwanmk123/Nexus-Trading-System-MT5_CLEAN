@@ -12,8 +12,9 @@ interface AutoTradeToggleProps {
 }
 
 export function AutoTradeToggle({ compact = false }: AutoTradeToggleProps) {
-  const { autoTradeEnabled, toggleAutoTrade, isKilled } = useDashboardStore();
+  const { autoTradeEnabled, isKilled, setAutoTrade } = useDashboardStore();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const [popupPos, setPopupPos] = useState({ top: 0, left: 0 });
 
@@ -24,23 +25,37 @@ export function AutoTradeToggle({ compact = false }: AutoTradeToggleProps) {
     }
   }, [confirmOpen]);
 
-  const handleToggle = useCallback(() => {
-    if (isKilled) return;
+  const applyToggle = useCallback(async (nextEnabled: boolean) => {
+    const previous = useDashboardStore.getState().autoTradeEnabled;
+    setAutoTrade(nextEnabled);
+    setSyncing(true);
+    try {
+      await apiClient.systemToggleAutoTrade(nextEnabled);
+      const modeRes = await apiClient.getSystemMode().catch(() => null);
+      const modeData = modeRes?.data as Record<string, unknown> | undefined;
+      if (modeData && typeof modeData.auto_trade === 'boolean') {
+        setAutoTrade(modeData.auto_trade);
+      }
+    } catch {
+      setAutoTrade(previous);
+    } finally {
+      setSyncing(false);
+    }
+  }, [setAutoTrade]);
 
+  const handleToggle = useCallback(() => {
+    if (isKilled || syncing) return;
     if (autoTradeEnabled) {
-      toggleAutoTrade();
-      apiClient.systemToggleAutoTrade(false).catch(() => {/* gateway offline */});
+      void applyToggle(false);
     } else {
       setConfirmOpen(true);
     }
-  }, [autoTradeEnabled, toggleAutoTrade, isKilled]);
+  }, [applyToggle, autoTradeEnabled, isKilled, syncing]);
 
-  const handleConfirm = useCallback(() => {
-    const nextEnabled = !autoTradeEnabled;
-    toggleAutoTrade();
+  const handleConfirm = useCallback(async () => {
     setConfirmOpen(false);
-    apiClient.systemToggleAutoTrade(nextEnabled).catch(() => {/* gateway offline */});
-  }, [autoTradeEnabled, toggleAutoTrade]);
+    await applyToggle(true);
+  }, [applyToggle]);
 
   if (compact) {
     return (
@@ -48,17 +63,17 @@ export function AutoTradeToggle({ compact = false }: AutoTradeToggleProps) {
         <button
           ref={btnRef}
           onClick={handleToggle}
-          disabled={isKilled}
+          disabled={isKilled || syncing}
           className={cn(
             'flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold uppercase transition-all',
             autoTradeEnabled
               ? 'bg-neon-green/10 border border-neon-green/40 text-neon-green shadow-neon-green'
               : 'bg-bg-input border border-border-primary text-text-muted',
-            isKilled && 'opacity-40 cursor-not-allowed'
+            (isKilled || syncing) && 'opacity-40 cursor-not-allowed'
           )}
         >
           {autoTradeEnabled ? <Bot className="h-3.5 w-3.5" /> : <BotOff className="h-3.5 w-3.5" />}
-          {autoTradeEnabled ? 'Auto' : 'Off'}
+          {syncing ? '...' : autoTradeEnabled ? 'Auto' : 'Off'}
         </button>
 
         {/* Fixed confirm — avoids overflow-x-auto clipping from nav bar */}
@@ -71,13 +86,15 @@ export function AutoTradeToggle({ compact = false }: AutoTradeToggleProps) {
             <div className="flex gap-2">
               <button
                 onClick={handleConfirm}
-                className="flex-1 rounded-md bg-neon-green/20 border border-neon-green/40 px-3 py-1 text-xs font-bold text-neon-green hover:bg-neon-green/30 transition-colors"
+                disabled={syncing}
+                className="flex-1 rounded-md bg-neon-green/20 border border-neon-green/40 px-3 py-1 text-xs font-bold text-neon-green hover:bg-neon-green/30 transition-colors disabled:opacity-60"
               >
                 Activar
               </button>
               <button
                 onClick={() => setConfirmOpen(false)}
-                className="flex-1 rounded-md bg-bg-tertiary border border-border-primary px-3 py-1 text-xs font-medium text-text-muted hover:text-text-secondary transition-colors"
+                disabled={syncing}
+                className="flex-1 rounded-md bg-bg-tertiary border border-border-primary px-3 py-1 text-xs font-medium text-text-muted hover:text-text-secondary transition-colors disabled:opacity-60"
               >
                 Cancelar
               </button>
@@ -93,13 +110,13 @@ export function AutoTradeToggle({ compact = false }: AutoTradeToggleProps) {
       {/* Large toggle */}
       <button
         onClick={handleToggle}
-        disabled={isKilled}
+        disabled={isKilled || syncing}
         className={cn(
           'relative w-20 h-10 rounded-full transition-all duration-300',
           autoTradeEnabled
             ? 'bg-neon-green/20 shadow-neon-green'
             : 'bg-bg-tertiary',
-          isKilled && 'opacity-40 cursor-not-allowed'
+          (isKilled || syncing) && 'opacity-40 cursor-not-allowed'
         )}
       >
         <span
@@ -123,7 +140,7 @@ export function AutoTradeToggle({ compact = false }: AutoTradeToggleProps) {
         size="sm"
         pulse={autoTradeEnabled}
       >
-        {autoTradeEnabled ? 'AUTO TRADING ON' : 'AUTO TRADING OFF'}
+        {syncing ? 'SYNCING...' : autoTradeEnabled ? 'AUTO TRADING ON' : 'AUTO TRADING OFF'}
       </GlowText>
 
       {/* Confirm dialog overlay */}
@@ -139,13 +156,15 @@ export function AutoTradeToggle({ compact = false }: AutoTradeToggleProps) {
             <div className="flex gap-3">
               <button
                 onClick={handleConfirm}
-                className="flex-1 rounded-lg bg-neon-green/20 border border-neon-green/40 px-4 py-2 text-sm font-bold text-neon-green hover:bg-neon-green/30 hover:shadow-neon-green transition-all"
+                disabled={syncing}
+                className="flex-1 rounded-lg bg-neon-green/20 border border-neon-green/40 px-4 py-2 text-sm font-bold text-neon-green hover:bg-neon-green/30 hover:shadow-neon-green transition-all disabled:opacity-60"
               >
                 Enable
               </button>
               <button
                 onClick={() => setConfirmOpen(false)}
-                className="flex-1 rounded-lg bg-bg-tertiary border border-border-primary px-4 py-2 text-sm font-medium text-text-muted hover:text-text-secondary transition-colors"
+                disabled={syncing}
+                className="flex-1 rounded-lg bg-bg-tertiary border border-border-primary px-4 py-2 text-sm font-medium text-text-muted hover:text-text-secondary transition-colors disabled:opacity-60"
               >
                 Cancel
               </button>

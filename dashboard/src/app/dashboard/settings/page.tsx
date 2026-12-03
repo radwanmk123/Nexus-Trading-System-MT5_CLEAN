@@ -246,23 +246,45 @@ export default function SettingsPage() {
     } catch { messages.push('runtime offline'); }
 
     try {
-      // Save local settings
+      // Save local UI settings
       localStorage.setItem(UI_SETTINGS_STORAGE_KEY, JSON.stringify(local));
       const store = useDashboardStore.getState();
-      store.setAutoTrade(local.autoTrade);
-      store.setMode(local.paperMode ? 'PAPER' : 'LIVE');
-      await Promise.allSettled([
-        apiClient.putGatewaySettings({
-          trading_mode: local.paperMode ? 'paper' : 'live',
-          auto_trade_enabled: local.autoTrade,
-          default_symbol: store.symbol,
-          default_timeframe: store.timeframe,
-        }),
+
+      // Execution state: sync through system endpoints (authoritative), not config.
+      const desiredMode = local.paperMode ? 'paper' : 'live';
+      const execResults = await Promise.allSettled([
+        apiClient.systemSwitchMode(desiredMode),
         apiClient.systemToggleAutoTrade(local.autoTrade),
-      ]).then((results) => {
-        const ok = results.every((r) => r.status === 'fulfilled');
-        messages.push(ok ? 'gateway synced' : 'gateway partial');
-      });
+      ]);
+      const execOk = execResults.every((r) => r.status === 'fulfilled');
+      if (!execOk) {
+        messages.push('execution sync partial (LIVE may require PIN)');
+      }
+
+      // Refresh authoritative execution state.
+      const modeRes = await apiClient.getSystemMode().catch(() => null);
+      const modeData = modeRes?.data as Record<string, unknown> | undefined;
+      if (modeData) {
+        const rawMode = String(modeData.mode || '').toLowerCase();
+        if (rawMode === 'live') store.setMode('LIVE');
+        else if (rawMode === 'paper') store.setMode('PAPER');
+        if (typeof modeData.auto_trade === 'boolean') store.setAutoTrade(modeData.auto_trade);
+        if (modeData.kill_switch === true) store.activateKillSwitch();
+        else if (modeData.kill_switch === false) store.deactivateKillSwitch();
+        setLocal((p) => ({
+          ...p,
+          paperMode: rawMode !== 'live',
+          autoTrade: typeof modeData.auto_trade === 'boolean' ? modeData.auto_trade : p.autoTrade,
+        }));
+      }
+
+      // Mirror non-execution UI defaults to config only.
+      const cfgResult = await apiClient.putGatewaySettings({
+        default_symbol: store.symbol,
+        default_timeframe: store.timeframe,
+      }).then(() => 'ok').catch(() => 'err');
+      if (execOk && cfgResult === 'ok') messages.push('gateway synced');
+      else if (cfgResult !== 'ok') messages.push('gateway partial');
     } catch { messages.push('gateway offline'); }
 
     setSaveMsg(messages.join(' · '));
