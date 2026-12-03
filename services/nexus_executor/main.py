@@ -102,6 +102,28 @@ async def _is_duplicate_order(symbol: str, side: str) -> bool:
     return await redis.r.exists(key) > 0
 
 
+async def _auto_trade_enabled() -> bool:
+    """Central auto-trade gate. Default True only when key is absent."""
+    try:
+        val = await redis.cache_get("system:auto_trade")
+        if val is None:
+            return True
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            return bool(val)
+        if isinstance(val, str):
+            return val.strip().lower() in ("1", "true", "yes", "on")
+        if isinstance(val, dict):
+            for k in ("enabled", "auto_trade", "value"):
+                if k in val:
+                    return bool(val[k])
+        return bool(val)
+    except Exception:
+        log.warning("executor.auto_trade_check_failed", exc_info=True)
+        return False
+
+
 # ── Anti-stacking: one signal = one open position per symbol+direction ───────
 # The 60s dedup above only stops bursts; without this check the system can
 # re-add to the same bet every TTL window (June 9-11: clusters of 6-7
@@ -234,6 +256,19 @@ async def _current_regime() -> str:
     except Exception:
         pass
     return ""
+
+
+async def _is_nexus_owned_position(position_id: str) -> bool:
+    """Allow only Nexus-tagged positions to be modified/closed through Nexus."""
+    try:
+        broker = await _get_broker()
+        positions = await broker.get_positions()
+        nexus_pos, _ = partition_positions(positions)
+        pid = str(position_id)
+        return any(str(p.get("id")) == pid for p in nexus_pos)
+    except Exception:
+        log.exception("executor.ownership_check_failed", position_id=position_id)
+        return False
 
 
 async def _store_trade_meta(order_id: str, meta: dict[str, Any]) -> None:
@@ -503,11 +538,19 @@ async def _execution_stream_consumer() -> None:
                 )
                 continue
 
-            # ── Kill switch check ─────────────────────────────────────
+            # ── Kill switch / auto-trade gate ──────────────────────────
             kill_switch = await redis.cache_get("system:kill_switch")
             if kill_switch:
                 log.warning(
                     "executor.kill_switch_active",
+                    symbol=symbol,
+                    side=side,
+                    size=size,
+                )
+                continue
+            if not await _auto_trade_enabled():
+                log.info(
+                    "executor.auto_trade_disabled",
                     symbol=symbol,
                     side=side,
                     size=size,
@@ -1072,6 +1115,14 @@ async def send_order(req: SendOrderRequest):
                 status="KILL_SWITCH_BLOCKED",
                 error="Kill switch is active",
             )
+        if not await _auto_trade_enabled():
+            log.info("executor.rest.auto_trade_disabled", symbol=req.symbol, side=req.side)
+            return OrderResponseModel(
+                symbol=req.symbol,
+                side=req.side.upper(),
+                status="AUTO_TRADE_DISABLED",
+                error="Auto-trade is disabled",
+            )
         if await _is_duplicate_order(req.symbol, req.side):
             log.info(
                 "executor.rest.dedup_skip",
@@ -1217,6 +1268,9 @@ async def close_position(position_id: str, size: float | None = None):
         if not allowed or await redis.cache_get("system:kill_switch"):
             log.warning("executor.rest.close_blocked", position_id=position_id, reason=reason)
             raise HTTPException(status_code=403, detail=reason or "Kill switch is active")
+        if not await _is_nexus_owned_position(position_id):
+            log.warning("executor.rest.close_ownership_blocked", position_id=position_id)
+            raise HTTPException(status_code=403, detail="Position is not Nexus-owned")
         broker = await _get_broker()
         result = await broker.close_position(position_id, size=size)
 
@@ -1322,6 +1376,9 @@ async def modify_position(position_id: str, req: ModifyPositionRequest):
         if not allowed or await redis.cache_get("system:kill_switch"):
             log.warning("executor.rest.modify_blocked", position_id=position_id, reason=reason)
             raise HTTPException(status_code=403, detail=reason or "Kill switch is active")
+        if not await _is_nexus_owned_position(position_id):
+            log.warning("executor.rest.modify_ownership_blocked", position_id=position_id)
+            raise HTTPException(status_code=403, detail="Position is not Nexus-owned")
         broker = await _get_broker()
         result = await broker.modify_order(position_id, sl=req.sl, tp=req.tp)
         return {

@@ -266,7 +266,7 @@ function BalanceDisplay() {
         <>
           <div className="h-3 w-px bg-border-primary" />
           <div className="flex items-center gap-1">
-            <span className="text-[10px] text-text-muted font-mono">t('equity')</span>
+            <span className="text-[10px] text-text-muted font-mono">{t('equity')}</span>
             <span className="text-[11px] font-mono text-text-secondary">{fmt(equity)}</span>
           </div>
         </>
@@ -299,7 +299,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <div className="flex items-center justify-center gap-2 h-6 bg-neon-red/15 border-b border-neon-red/30 shrink-0">
           <Shield className="h-3 w-3 text-neon-red" />
           <span className="text-[10px] font-mono font-bold text-neon-red uppercase tracking-widest">
-            t('killSwitchActive')
+            {t('killSwitchActive')}
           </span>
         </div>
       )}

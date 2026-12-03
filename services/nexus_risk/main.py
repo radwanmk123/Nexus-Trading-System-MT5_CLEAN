@@ -892,6 +892,33 @@ async def _evaluate_proposal(
             "tilt": anti_tilt.get_state_dict(),
         }
 
+    # Central auto-trade gate (system:auto_trade). Default allow when absent.
+    try:
+        _at = await redis.cache_get("system:auto_trade")
+        if _at is None:
+            _auto_trade_on = True
+        elif isinstance(_at, bool):
+            _auto_trade_on = _at
+        elif isinstance(_at, (int, float)):
+            _auto_trade_on = bool(_at)
+        elif isinstance(_at, str):
+            _auto_trade_on = _at.strip().lower() in ("1", "true", "yes", "on")
+        elif isinstance(_at, dict):
+            _v = _at.get("enabled", _at.get("auto_trade", _at.get("value", True)))
+            _auto_trade_on = bool(_v)
+        else:
+            _auto_trade_on = bool(_at)
+    except Exception:
+        _auto_trade_on = False
+    if not _auto_trade_on:
+        return {
+            "decision": RiskDecision.REJECT,
+            "approved_size": 0.0,
+            "violations": [{"rule": "auto_trade_disabled", "message": "Auto-trade is disabled"}],
+            "sizing": {},
+            "tilt": anti_tilt.get_state_dict(),
+        }
+
     # Daily trade cap (front-configurable). 0/absent = unlimited.
     max_daily_trades = int(settings.get("max_daily_trades", 0) or 0)
     if max_daily_trades > 0 and _daily_trade_count >= max_daily_trades:
