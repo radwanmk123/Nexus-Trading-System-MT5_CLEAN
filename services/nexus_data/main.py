@@ -338,7 +338,16 @@ async def _trade_close_consumer() -> None:
                         asyncio.create_task(_reconcile_after_close())
                     except Exception:
                         await log.aexception("trade_consumer.process_error", msg_id=msg_id)
-                        # Do not ACK on persistence/processing failure; message will be retried.
+                        # Do not ACK on persistence/processing failure; retry with cap.
+                        try:
+                            rk = f"nexus:trade_close:retry:{msg_id}"
+                            retries = int(await redis_client.r.incr(rk))
+                            await redis_client.r.expire(rk, 7 * 24 * 3600)
+                            if retries >= 5:
+                                await log.aerror("trade_consumer.dead_letter", msg_id=msg_id, retries=retries)
+                                await redis_client.r.xack(STREAM, CONSUMER_GROUP, msg_id)
+                        except Exception:
+                            await log.awarning("trade_consumer.retry_count_failed", msg_id=msg_id)
 
         except asyncio.CancelledError:
             break
