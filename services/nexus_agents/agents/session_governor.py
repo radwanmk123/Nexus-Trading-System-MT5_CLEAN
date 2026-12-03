@@ -145,16 +145,28 @@ class SessionGovernorAgent(BaseAgent):
         })
 
         if self.redis:
-            await self.redis.cache_set("session:state", {
+            # Preserve trading mode (PAPER/LIVE/SHADOW/BACKTEST) — do not clobber
+            # session:state.mode used by executor/system. Store governor phase separately.
+            trading_modes = {"paper", "live", "shadow", "backtest"}
+            existing = await self.redis.cache_get("session:state")
+            merged = dict(existing) if isinstance(existing, dict) else {}
+            existing_mode = merged.get("mode")
+            if isinstance(existing_mode, str) and existing_mode.lower() in trading_modes:
+                merged["mode"] = existing_mode.lower()
+            else:
+                # Unknown/legacy governor phase stored as mode — normalize to paper
+                merged["mode"] = "paper"
+            merged.update({
                 "name": active_session,
-                "mode": mode,
+                "governor_mode": mode,
                 "max_trades": max_trades,
                 "size_multiplier": size_multiplier,
                 "min_conviction": min_conviction,
                 "eligible_pairs": eligible_pairs,
                 "friday_wind_down": is_friday_wind_down,
                 "sunday_monitor": is_sunday_monitor,
-            }, ttl_sec=3600)
+            })
+            await self.redis.cache_set("session:state", merged, ttl_sec=3600)
 
         await self._publish_message(
             f"Session: {active_session} | Mode: {mode}",

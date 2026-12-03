@@ -251,13 +251,18 @@ export default function SettingsPage() {
       const store = useDashboardStore.getState();
       store.setAutoTrade(local.autoTrade);
       store.setMode(local.paperMode ? 'PAPER' : 'LIVE');
-      await apiClient.putGatewaySettings({
-        trading_mode: local.paperMode ? 'paper' : 'live',
-        auto_trade_enabled: local.autoTrade,
-        default_symbol: store.symbol,
-        default_timeframe: store.timeframe,
+      await Promise.allSettled([
+        apiClient.putGatewaySettings({
+          trading_mode: local.paperMode ? 'paper' : 'live',
+          auto_trade_enabled: local.autoTrade,
+          default_symbol: store.symbol,
+          default_timeframe: store.timeframe,
+        }),
+        apiClient.systemToggleAutoTrade(local.autoTrade),
+      ]).then((results) => {
+        const ok = results.every((r) => r.status === 'fulfilled');
+        messages.push(ok ? 'gateway synced' : 'gateway partial');
       });
-      messages.push('gateway synced');
     } catch { messages.push('gateway offline'); }
 
     setSaveMsg(messages.join(' · '));

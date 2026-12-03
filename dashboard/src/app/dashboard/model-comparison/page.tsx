@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { APPROVED_DATASET_ID, APPROVED_SYMBOL, APPROVED_TIMEFRAME } from '@/lib/training-dataset';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:9000';
 
@@ -187,7 +188,12 @@ export default function ModelComparisonPage() {
       await fetch(`${API}/api/ml/traders/train`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model_types: ['ml', 'dl', 'rl'] }),
+        body: JSON.stringify({
+          model_types: ['ml', 'dl', 'rl'],
+          symbols: [APPROVED_SYMBOL],
+          timeframes: [APPROVED_TIMEFRAME],
+          dataset_id: APPROVED_DATASET_ID,
+        }),
       });
     } catch {}
     setTimeout(() => { setTrainingAll(false); fetchComparison(); }, 5000);
