@@ -163,6 +163,13 @@ class TradeMemory:
         regime = _normalize_regime(regime)
 
         now = datetime.now(timezone.utc)
+        trade_id = str(trade_id or "")
+        if not hasattr(self, "_known_trade_ids"):
+            self._known_trade_ids = {str(getattr(t, "trade_id", "") or "") for t in self._trades if getattr(t, "trade_id", "")}
+        if trade_id and trade_id in self._known_trade_ids:
+            logger.info("trade_memory.duplicate_ignored", trade_id=trade_id, symbol=symbol)
+            return
+
         rec = TradeRecord(
             trade_id=trade_id,
             symbol=symbol,
@@ -182,6 +189,8 @@ class TradeMemory:
         )
 
         self._trades.append(rec)
+        if trade_id:
+            self._known_trade_ids.add(trade_id)
         window = MEMORY_WINDOW
         try:
             r = await self._get_redis()
@@ -638,16 +647,34 @@ async def _trade_close_listener(memory: TradeMemory) -> None:
         pass
 
     logger.info("trade_memory: stream listener started on %s", stream)
+    _last_claim = 0.0
 
     while True:
         try:
-            entries = await r.xreadgroup(
-                groupname=group,
-                consumername=consumer,
-                streams={stream: ">"},
-                count=10,
-                block=3000,
-            )
+            now_ts = asyncio.get_event_loop().time()
+            entries = []
+            if now_ts - _last_claim > 60:
+                _last_claim = now_ts
+                try:
+                    claimed = await r.xautoclaim(
+                        stream, group, consumer,
+                        min_idle_time=60000, start_id="0-0", count=20,
+                    )
+                    claimed_msgs = claimed[1] if isinstance(claimed, (list, tuple)) and len(claimed) > 1 else []
+                    if claimed_msgs:
+                        logger.warning("trade_memory: claimed pending trade_close messages count=%d", len(claimed_msgs))
+                        entries = [(stream, claimed_msgs)]
+                except Exception:
+                    logger.debug("trade_memory: xautoclaim failed", exc_info=True)
+
+            if not entries:
+                entries = await r.xreadgroup(
+                    groupname=group,
+                    consumername=consumer,
+                    streams={stream: ">"},
+                    count=10,
+                    block=3000,
+                )
             if not entries:
                 continue
             for _stream_name, messages in entries:
@@ -666,8 +693,8 @@ async def _trade_close_listener(memory: TradeMemory) -> None:
                         elif not source and comment.startswith("nexus:"):
                             source = "genai_agents"
 
-                        trade_id = fields.get("trade_id", "")
-                        symbol = fields.get("symbol", "")
+                        trade_id = str(fields.get("trade_id", "") or "")
+                        symbol = str(fields.get("symbol", "") or "")
                         pnl_pips = float(fields.get("pnl_pips", 0) or 0)
 
                         await memory.record_trade(
@@ -730,14 +757,11 @@ async def _trade_close_listener(memory: TradeMemory) -> None:
                                                     "trade_memory: outcome duplicate skipped trade_id=%s",
                                                     trade_id,
                                                 )
-                                                trade_id_pushed = False
                                             else:
                                                 await r.rpush(outcomes_key, outcome_record)
-                                                trade_id_pushed = True
                                                 await r.ltrim(outcomes_key, -2000, -1)
                                         except Exception:
                                             await r.rpush(outcomes_key, outcome_record)
-                                            trade_id_pushed = True
                                             await r.ltrim(outcomes_key, -2000, -1)
                                         logger.info(
                                             "trade_memory: outcome label=%d saved for %s→%s %s",
@@ -745,10 +769,24 @@ async def _trade_close_listener(memory: TradeMemory) -> None:
                                         )
                             except Exception:
                                 logger.debug("trade_memory: outcome push failed", exc_info=True)
-                    except Exception:
-                        logger.error("trade_memory: failed to process trade close", exc_info=True)
-                    finally:
+
+                        # ACK only after successful processing (at-least-once).
                         await r.xack(stream, group, msg_id)
+                    except Exception:
+                        # No ACK: message remains pending for retry/reclaim.
+                        logger.error("trade_memory: failed to process trade close", exc_info=True)
+                        try:
+                            retry_key = f"nexus:trade_close:retry:trade_memory:{msg_id}"
+                            retries = await r.incr(retry_key)
+                            await r.expire(retry_key, 7 * 24 * 3600)
+                            if int(retries) >= 5:
+                                logger.error(
+                                    "trade_memory: trade_close dead-lettered after retries msg_id=%s retries=%s",
+                                    msg_id, retries,
+                                )
+                                await r.xack(stream, group, msg_id)
+                        except Exception:
+                            logger.warning("trade_memory: retry/DLQ bookkeeping failed", exc_info=True)
         except asyncio.CancelledError:
             logger.info("trade_memory: stream listener cancelled")
             return

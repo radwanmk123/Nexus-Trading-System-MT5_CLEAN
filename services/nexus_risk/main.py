@@ -429,6 +429,8 @@ async def _risk_stream_consumer() -> None:
 
 _TRADE_CLOSE_CG = "nexus-risk-tradeclose-cg"
 _TRADE_CLOSE_CN = "nexus-risk-tradeclose-1"
+_TRADE_CLOSE_DEDUP_KEY = "nexus:risk:trade_close:dedup:{identity}"
+_TRADE_CLOSE_DEDUP_TTL_SEC = 30 * 24 * 3600  # 30d; trade-close volume is tiny
 
 # ── Per-direction loss streak (anti-revenge) ─────────────────────────────────
 # June 9-11 the system kept re-selling GOLD into a rally — 16 consecutive
@@ -498,6 +500,9 @@ async def _trade_close_consumer() -> None:
             size = float(getattr(event, "size", 0) or data.get("size", 0.01) or 0.01)
             side = str(getattr(event, "side", "") or data.get("side", ""))
             symbol = getattr(event, "symbol", "") or data.get("symbol", "")
+            deal_ticket = int(getattr(event, "deal_ticket", 0) or data.get("deal_ticket", 0) or 0)
+            position_id = int(getattr(event, "position_id", 0) or data.get("position_id", 0) or 0)
+            trade_id = str(getattr(event, "trade_id", "") or data.get("trade_id", "") or "")
 
             # 0. Nexus-only gate: the position monitor publishes closes for
             # EVERY position on the account, including manual/other-EA trades
@@ -513,6 +518,42 @@ async def _trade_close_consumer() -> None:
                     pnl_usd=pnl_usd,
                 )
                 continue
+
+            # 0a. Idempotency guard: trade_close may be republished/redelivered.
+            # Mutations below must run at most once per closed deal.
+            if deal_ticket > 0:
+                dedup_identity = f"deal:{deal_ticket}"
+            elif position_id > 0 or trade_id:
+                dedup_identity = f"pos:{int(position_id)}:trade:{trade_id}"
+            else:
+                dedup_identity = ""
+            if dedup_identity:
+                dedup_key = _TRADE_CLOSE_DEDUP_KEY.format(identity=dedup_identity)
+                try:
+                    is_new = await redis.r.set(
+                        dedup_key, "1", nx=True, ex=_TRADE_CLOSE_DEDUP_TTL_SEC
+                    )
+                except Exception:
+                    log.warning("risk.trade_close.dedup_check_failed_failopen", symbol=symbol, exc_info=True)
+                    is_new = True
+                if not is_new:
+                    log.info(
+                        "risk.trade_close.duplicate_ignored",
+                        symbol=symbol,
+                        side=side,
+                        pnl_usd=pnl_usd,
+                        deal_ticket=deal_ticket,
+                        position_id=position_id,
+                        trade_id=trade_id,
+                    )
+                    continue
+            else:
+                log.warning(
+                    "risk.trade_close.dedup_key_missing_failopen",
+                    symbol=symbol,
+                    side=side,
+                    pnl_usd=pnl_usd,
+                )
 
             # 0b. Accumulate today's Nexus closed PnL (drives daily_loss_pct)
             await _add_nexus_daily_pnl(pnl_usd)
@@ -774,6 +815,29 @@ async def _evaluate_proposal(
 ) -> dict[str, Any]:
     global _daily_trade_count
     merged = {**_current_state, **state}
+
+    # ── Kill switch — global emergency halt (read-only, precheck-safe) ──
+    try:
+        kill_switch = await redis.cache_get("system:kill_switch")
+    except Exception:
+        log.warning("risk.kill_switch_read_failed", exc_info=True)
+        kill_switch = None
+    if kill_switch:
+        reason = (
+            kill_switch.get("reason", "active")
+            if isinstance(kill_switch, dict)
+            else "active"
+        )
+        return {
+            "decision": RiskDecision.REJECT,
+            "approved_size": 0.0,
+            "violations": [{
+                "rule": "kill_switch",
+                "message": f"Kill switch is active: {reason}",
+            }],
+            "sizing": {},
+            "tilt": anti_tilt.get_state_dict(),
+        }
 
     # ── Tilt check — BLOCK if anti-tilt detected emotional trading ──────
     tilt_status = anti_tilt.get_tilt_status()

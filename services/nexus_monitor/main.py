@@ -184,6 +184,10 @@ async def _metrics_export_loop() -> None:
 
 # ── Background: Trade Close Listener ─────────────────────────────────────────
 
+_TRADE_CLOSE_DEDUP_KEY = "nexus:monitor:trade_close:dedup:{identity}"
+_TRADE_CLOSE_DEDUP_TTL_SEC = 30 * 24 * 3600
+
+
 async def _trade_close_listener() -> None:
     from shared.constants import RedisStream
 
@@ -194,13 +198,39 @@ async def _trade_close_listener() -> None:
         "nexus-monitor-1",
     ):
         try:
+            data = event.data if isinstance(getattr(event, "data", None), dict) else {}
             trade_data = {
-                "symbol": getattr(event, "symbol", ""),
-                "side": getattr(event, "side", ""),
-                "pnl_pips": float(getattr(event, "pnl_pips", 0)),
-                "pnl_usd": float(getattr(event, "pnl_usd", 0)),
-                "rr_ratio": float(getattr(event, "rr_ratio", 0)),
+                "symbol": getattr(event, "symbol", "") or data.get("symbol", ""),
+                "side": getattr(event, "side", "") or data.get("side", ""),
+                "pnl_pips": float(getattr(event, "pnl_pips", 0) or data.get("pnl_pips", 0) or 0),
+                "pnl_usd": float(getattr(event, "pnl_usd", 0) or data.get("pnl_usd", 0) or 0),
+                "rr_ratio": float(getattr(event, "rr_ratio", 0) or data.get("rr_ratio", 0) or 0),
             }
+            deal_ticket = int(getattr(event, "deal_ticket", 0) or data.get("deal_ticket", 0) or 0)
+            position_id = int(getattr(event, "position_id", 0) or data.get("position_id", 0) or 0)
+            trade_id = str(getattr(event, "trade_id", "") or data.get("trade_id", "") or "")
+
+            # Idempotency guard: redelivered trade_close must not double-count
+            # metrics or send duplicate Telegram alerts.
+            if deal_ticket > 0:
+                dedup_identity = f"deal:{deal_ticket}"
+            elif position_id > 0 or trade_id:
+                dedup_identity = f"pos:{int(position_id)}:trade:{trade_id}"
+            else:
+                dedup_identity = ""
+            if dedup_identity:
+                dedup_key = _TRADE_CLOSE_DEDUP_KEY.format(identity=dedup_identity)
+                try:
+                    is_new = await redis.r.set(
+                        dedup_key, "1", nx=True, ex=_TRADE_CLOSE_DEDUP_TTL_SEC
+                    )
+                except Exception:
+                    log.warning("monitor.trade_close.dedup_check_failed_failopen", symbol=trade_data["symbol"], exc_info=True)
+                    is_new = True
+                if not is_new:
+                    log.info("monitor.trade_close.duplicate_ignored", symbol=trade_data["symbol"], trade_id=trade_id, deal_ticket=deal_ticket)
+                    continue
+
             metrics.update_trade_metrics(trade_data)
             await telegram.alert_trade_closed(trade_data)
         except Exception:

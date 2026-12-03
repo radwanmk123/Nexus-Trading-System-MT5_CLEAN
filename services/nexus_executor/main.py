@@ -322,6 +322,51 @@ async def _is_nexus_owned_position(position_id: str) -> bool:
         return False
 
 
+async def _is_risk_reducing_modify(position_id: str, req: ModifyPositionRequest) -> bool:
+    """Allow kill-switch modifications only when they reduce risk.
+
+    Conservative rules:
+    - SL tightening is allowed.
+    - SL removal/loosening is blocked.
+    - TP changes are blocked during kill-switch (ambiguous risk profile).
+    - If current position cannot be determined, fail closed.
+    """
+    try:
+        broker = await _get_broker()
+        positions = await broker.get_positions()
+        nexus_pos, _ = partition_positions(positions)
+        pid = str(position_id)
+        pos = next((p for p in nexus_pos if str(p.get("id")) == pid), None)
+        if not pos:
+            return False
+
+        side = str(pos.get("side", "")).upper()
+        cur_sl = float(pos.get("sl", 0) or 0)
+        cur_tp = float(pos.get("tp", 0) or 0)
+        new_sl = req.sl
+        new_tp = req.tp
+
+        # Any TP change is blocked during kill-switch for safety.
+        if new_tp is not None and float(new_tp) != cur_tp:
+            return False
+
+        # No SL change -> not risk-reducing.
+        if new_sl is None or float(new_sl) == cur_sl:
+            return False
+
+        sl = float(new_sl)
+        if side == "BUY":
+            # Tighten SL upward only; never remove or loosen.
+            return sl > cur_sl > 0
+        if side == "SELL":
+            # Tighten SL downward only; never remove or loosen.
+            return 0 < sl < cur_sl if cur_sl > 0 else False
+        return False
+    except Exception:
+        log.exception("executor.kill_switch.modify_risk_check_failed", position_id=position_id)
+        return False
+
+
 async def _store_trade_meta(order_id: str, meta: dict[str, Any]) -> None:
     """Persist signal context at order time so close events can be enriched."""
     if not order_id:
@@ -1388,9 +1433,14 @@ async def send_order(req: SendOrderRequest, _: None = Depends(_verify_internal_r
 async def close_position(position_id: str, size: float | None = None, _: None = Depends(_verify_internal_request)):
     try:
         allowed, reason = _paper_demo_order_allowed()
-        if not allowed or await redis.cache_get("system:kill_switch"):
+        if not allowed:
             log.warning("executor.rest.close_blocked", position_id=position_id, reason=reason)
-            raise HTTPException(status_code=403, detail=reason or "Kill switch is active")
+            raise HTTPException(status_code=403, detail=reason)
+        kill_switch = await redis.cache_get("system:kill_switch")
+        if kill_switch:
+            # Emergency halt blocks risk-increasing actions, but closing a
+            # Nexus-owned position is risk-reducing and must remain possible.
+            log.warning("executor.rest.close_during_kill_switch", position_id=position_id)
         if not await _is_nexus_owned_position(position_id):
             log.warning("executor.rest.close_ownership_blocked", position_id=position_id)
             raise HTTPException(status_code=403, detail="Position is not Nexus-owned")
@@ -1496,9 +1546,15 @@ async def close_position(position_id: str, size: float | None = None, _: None = 
 async def modify_position(position_id: str, req: ModifyPositionRequest, _: None = Depends(_verify_internal_request)):
     try:
         allowed, reason = _paper_demo_order_allowed()
-        if not allowed or await redis.cache_get("system:kill_switch"):
+        if not allowed:
             log.warning("executor.rest.modify_blocked", position_id=position_id, reason=reason)
-            raise HTTPException(status_code=403, detail=reason or "Kill switch is active")
+            raise HTTPException(status_code=403, detail=reason)
+        kill_switch = await redis.cache_get("system:kill_switch")
+        if kill_switch:
+            if not await _is_risk_reducing_modify(position_id, req):
+                log.warning("executor.rest.modify_blocked_kill_switch_non_risk_reducing", position_id=position_id)
+                raise HTTPException(status_code=403, detail="Kill switch active: only risk-reducing SL tightening is allowed")
+            log.warning("executor.rest.modify_during_kill_switch_risk_reducing", position_id=position_id)
         if not await _is_nexus_owned_position(position_id):
             log.warning("executor.rest.modify_ownership_blocked", position_id=position_id)
             raise HTTPException(status_code=403, detail="Position is not Nexus-owned")

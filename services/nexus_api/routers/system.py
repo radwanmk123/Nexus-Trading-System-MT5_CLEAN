@@ -75,10 +75,7 @@ async def kill_switch(
     verify_pin(body.pin)
     await redis.cache_set("system:kill_switch", True, ttl_sec=86400)
     await redis.cache_set("system:auto_trade", False, ttl_sec=86400)
-    await redis.publish_channel(
-        "system:commands",
-        {"command": "kill_switch", "reason": body.reason},
-    )
+    # system:commands had no consumers; enforcement is via Redis state keys.
     await logger.awarning("KILL_SWITCH activated", reason=body.reason)
     return {"status": "kill_switch_activated", "reason": body.reason}
 
@@ -170,10 +167,7 @@ async def switch_mode(
         session = {"mode": body.mode}
     await redis.cache_set("session:state", session, ttl_sec=86400)
 
-    await redis.publish_channel(
-        "system:commands",
-        {"command": "mode_switch", "mode": body.mode},
-    )
+    # system:commands had no consumers; enforcement is via Redis state keys.
     await logger.ainfo("mode.switched", mode=body.mode)
 
     auto_trade = await redis.cache_get("system:auto_trade")
