@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
 _AGENTS_URL = os.getenv("NEXUS_AGENTS_URL", "http://localhost:8004")
+from shared.service_urls import data_service_url as _dsvc
+_DATA_URL = _dsvc()
 
 _redis: aioredis.Redis | None = None
 
@@ -364,19 +366,83 @@ async def get_lifecycle_action_for_ticket(ticket: int):
 
 @router.get("/trade-memory")
 async def get_trade_memory_full():
-    """Full trade memory snapshot: metrics, thresholds, bias."""
+    """Full trade memory snapshot: metrics, thresholds, bias.
+
+    D-01 (single source of truth): ``recent_trades`` now comes from the
+    DuckDB ``trades`` table via nexus-data — the same store the History
+    page reads. Redis trade-memory remains only as the adaptive
+    thresholds/bias layer; its trade list is used purely as a fallback
+    when nexus-data is unreachable (logged, never silent).
+    """
     try:
         r = await _get_redis()
         metrics_raw = await r.get("nexus:trade_memory:metrics")
         thresholds_raw = await r.get("nexus:trade_memory:thresholds")
-        trades_raw = await r.get("nexus:trade_memory:trades")
-        return {
-            "metrics": json.loads(metrics_raw) if metrics_raw else {},
-            "thresholds": json.loads(thresholds_raw) if thresholds_raw else {},
-            "recent_trades": json.loads(trades_raw)[-20:] if trades_raw else [],
-        }
+        metrics = json.loads(metrics_raw) if metrics_raw else {}
+        thresholds = json.loads(thresholds_raw) if thresholds_raw else {}
     except Exception:
-        return {"metrics": {}, "thresholds": {}, "recent_trades": []}
+        metrics, thresholds = {}, {}
+
+    recent_trades: list[dict[str, Any]] = []
+    source = "duckdb"
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.get(
+                f"{_DATA_URL}/api/data/trades",
+                params={"page": 1, "page_size": 50},
+            )
+            resp.raise_for_status()
+            db_trades = resp.json().get("trades", [])
+            recent_trades = [map_db_trade_to_memory_record(t) for t in db_trades]
+    except Exception:
+        logger.warning("trade_memory.duckdb_unreachable_falling_back_to_redis")
+        source = "redis_fallback"
+        try:
+            r = await _get_redis()
+            trades_raw = await r.get("nexus:trade_memory:trades")
+            recent_trades = (json.loads(trades_raw)[-20:] if trades_raw else [])
+        except Exception:
+            recent_trades = []
+
+    return {
+        "metrics": metrics,
+        "thresholds": thresholds,
+        "recent_trades": recent_trades,
+        "trade_store_source": source,
+    }
+
+
+def map_db_trade_to_memory_record(t: dict[str, Any]) -> dict[str, Any]:
+    """Map a DuckDB trades row to the trade-memory record shape the
+    dashboard Journal expects. Pure function (unit-tested in
+    tests/test_d01_single_source.py).
+    """
+    closed_at = str(t.get("closed_at", "") or "")
+    hour = 0
+    if closed_at:
+        try:
+            from datetime import datetime as _dt
+            hour = _dt.fromisoformat(closed_at.replace("Z", "+00:00")).hour
+        except Exception:
+            hour = 0
+    pnl_pips = float(t.get("pnl_pips", 0) or 0)
+    return {
+        "trade_id": str(t.get("id", "") or ""),
+        "symbol": str(t.get("symbol", "") or ""),
+        "side": str(t.get("side", "") or ""),
+        "entry_price": float(t.get("entry_price", 0) or 0),
+        "exit_price": float(t.get("exit_price", 0) or 0),
+        "pnl_pips": pnl_pips,
+        "pnl_usd": float(t.get("pnl_usd", 0) or 0),
+        "session": str(t.get("session", "") or ""),
+        "regime": str(t.get("strategy", "") or ""),
+        "source": "historical",
+        "atr": 0.0,
+        "conviction": float(t.get("conviction", 0) or 0),
+        "closed_at": closed_at,
+        "is_win": pnl_pips > 0,
+        "_hour_bucket": f"H{hour:02d}",
+    }
 
 
 

@@ -381,25 +381,90 @@ async def _publish_cache(key: str, payload: list[Any], ttl_sec: int) -> None:
         log.error("news_cache_publish_error", key=key, error=str(exc))
 
 
+def _calendar_headline_items() -> list:
+    """Build keyless headlines from the MT5 economic calendar cache."""
+    out = []
+    try:
+        from shared.models import NewsItem
+
+        from datetime import datetime, timedelta, timezone
+
+        now = datetime.now(timezone.utc)
+        # اجمع تقويم MT5 + التقويم العام لضمان fallback حتى لو أحدهما فارغ.
+        merged = list(_mt5_calendar_events or []) + list(_latest_calendar or [])
+        seen: set[str] = set()
+        events = []
+        for e in merged:
+            if getattr(e, "currency", "") not in ("USD", "XAU"):
+                continue
+            name = str(getattr(e, "event_name", "") or getattr(e, "name", "")).strip()
+            if not name:
+                continue
+            key = f"{getattr(e, 'currency', '')}|{name}|{getattr(e, 'timestamp', '')}"
+            if key in seen:
+                continue
+            seen.add(key)
+            events.append(e)
+        events = [e for e in events if str(getattr(e, "event_name", "") or getattr(e, "name", "")).strip()]
+        # لا look-ahead ولا عناوين قديمة جداً: فقط ماضي قريب + حدث قادم قريب.
+        def _ts(e):
+            t = getattr(e, "timestamp", None)
+            if t is None:
+                return now
+            try:
+                d = t if hasattr(t, "tzinfo") else datetime.fromisoformat(str(t).replace("Z", "+00:00"))
+                return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+            except Exception:
+                return now
+        # نافذة أوسع لتوفير fallback عناوين عندما لا تتوفر مصادر الأخبار الخارجية.
+        # ML يطبق فلتر point-in-time بنفسه.
+        events = [e for e in events
+                  if (now - timedelta(hours=24)) <= _ts(e) <= (now + timedelta(hours=24))]
+        events = sorted(events, key=_ts, reverse=True)
+        for e in events:
+            val = (getattr(e, "event_name", "") or getattr(e, "name", "")).strip()
+            out.append(NewsItem(
+                headline=f"{getattr(e, 'currency', 'USD')} {val}",
+                source="MT5-CALENDAR",
+                impact=str(getattr(e, "impact", "") or ""),
+                timestamp=_ts(e),
+                affected_currencies=["USD", "XAU"],
+            ))
+    except Exception as exc:
+        log.warning("calendar_headlines_failed", error=str(exc))
+    return out
+
+
 async def _news_poll_loop() -> None:
     global _latest_news  # noqa: PLW0603
     log.info("news_poll_started", interval_sec=NEWS_POLL_SEC)
 
     while True:
         try:
+            items = []
             if _fetcher:
-                items = await _fetcher.fetch_all(DEFAULT_SYMBOLS)
-                if items:
-                    _latest_news = sorted(
-                        items, key=lambda n: n.timestamp, reverse=True,
-                    )
-                    await _publish_high_impact_news(items)
-                    await _publish_cache(
-                        "news:latest",
-                        [n.model_dump(mode="json") for n in _latest_news],
-                        NEWS_CACHE_TTL_SEC,
-                    )
-                    log.info("news_poll_ok", count=len(items))
+                try:
+                    items = await _fetcher.fetch_all(DEFAULT_SYMBOLS)
+                except Exception as exc:
+                    log.warning("news_fetch_error_fallback_calendar", error=str(exc))
+                    items = []
+            # Keyless fallback: MT5 economic calendar events -> NewsItem
+            # headlines when all keyed providers return nothing.
+            if not items:
+                items = _calendar_headline_items()
+            if items:
+                def _sort_ts(n: NewsItem) -> datetime:
+                    t = n.timestamp
+                    return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+
+                _latest_news = sorted(items, key=_sort_ts, reverse=True)
+                await _publish_high_impact_news(items)
+                await _publish_cache(
+                    "news:latest",
+                    [n.model_dump(mode="json") for n in _latest_news],
+                    NEWS_CACHE_TTL_SEC,
+                )
+                log.info("news_poll_ok", count=len(items))
         except asyncio.CancelledError:
             break
         except Exception as exc:

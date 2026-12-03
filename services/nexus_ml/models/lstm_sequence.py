@@ -16,6 +16,8 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
+from services.nexus_ml.dataset_gate import guard  # noqa: E402 — P0: حارس إلزامي
+
 logger = logging.getLogger(__name__)
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -91,9 +93,21 @@ class LSTMSequenceModel:
         self._is_fitted = False
         self._train_metrics: dict[str, float] = {}
         self._input_size: int = 0
+        # 2026-12-01: persisted per-feature scaling. Without it raw gold
+        # features (ema~4240, price~3650) saturate the LSTM gates and the
+        # model collapses to a constant p_up≈0.488 (always DOWN).
+        self._feature_mean: np.ndarray | None = None
+        self._feature_std: np.ndarray | None = None
+
+    def _scale(self, values: np.ndarray) -> np.ndarray:
+        """Apply the training-fitted scaler; legacy checkpoints stay raw."""
+        if self._feature_mean is None or self._feature_std is None:
+            return values
+        return (values - self._feature_mean) / self._feature_std
 
     # ── Training ──────────────────────────────────────────────────────────
 
+    @guard
     def train(
         self,
         X: np.ndarray,
@@ -110,6 +124,14 @@ class LSTMSequenceModel:
         split = int(len(X) * (1 - val_split))
         X_train, X_val = X[:split], X[split:]
         y_train, y_val = y[:split], y[split:]
+
+        # Fit on TRAIN windows only — validation and live sequences must not leak.
+        self._feature_mean = X_train.mean(axis=(0, 1)).astype(np.float32)
+        self._feature_std = np.maximum(
+            X_train.std(axis=(0, 1)).astype(np.float32), 1e-6
+        )
+        X_train = self._scale(X_train)
+        X_val = self._scale(X_val)
 
         train_ds = TensorDataset(
             torch.tensor(X_train, dtype=torch.float32),
@@ -225,6 +247,7 @@ class LSTMSequenceModel:
 
         if features.ndim == 2:
             features = features[np.newaxis, ...]  # add batch dim
+        features = self._scale(features)
 
         self._net.eval()
         with torch.no_grad():
@@ -241,7 +264,7 @@ class LSTMSequenceModel:
 
         self._net.eval()
         with torch.no_grad():
-            xt = torch.tensor(X, dtype=torch.float32).to(DEVICE)
+            xt = torch.tensor(self._scale(X), dtype=torch.float32).to(DEVICE)
             probs = self._net(xt).cpu().numpy()
 
         results = []
@@ -263,6 +286,8 @@ class LSTMSequenceModel:
             "hparams": self.hp,
             "input_size": self._input_size,
             "train_metrics": self._train_metrics,
+            "feature_mean": self._feature_mean,
+            "feature_std": self._feature_std,
         }
         torch.save(checkpoint, str(path))
         logger.info("LSTM model saved to %s", path)
@@ -285,6 +310,9 @@ class LSTMSequenceModel:
         self.hp = checkpoint["hparams"]
         self._input_size = checkpoint["input_size"]
         self._train_metrics = checkpoint.get("train_metrics", {})
+        # Legacy checkpoints have no scaler: keep raw inputs for compatibility.
+        self._feature_mean = checkpoint.get("feature_mean")
+        self._feature_std = checkpoint.get("feature_std")
 
         self._net = _LSTMAttentionNet(
             input_size=self._input_size,

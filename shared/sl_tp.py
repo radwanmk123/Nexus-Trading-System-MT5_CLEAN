@@ -89,6 +89,14 @@ def compute_sltp(
     sl_min_dist = max(sl_min_dist, sl_atr_floor)
 
     max_sl_dist = max(sl_min_dist, avg_atr * 2.5)
+    # I-023: cap SL/TP distance in pips for scalping. The ATR-only max above
+    # produced 1000+ pip stops on gold M5, far wider than the strategy's edge.
+    _exec = rules.get("execution", {})
+    _max_sl_pips = float(_exec.get("max_sl_pips", 0) or 0)
+    if _max_sl_pips > 0:
+        _cap = _max_sl_pips * spec.pip_size
+        max_sl_dist = min(max_sl_dist, _cap)
+        sl_min_dist = min(sl_min_dist, max_sl_dist)
     sl_dist = min(max(sl_raw, sl_min_dist), max_sl_dist)
 
     side_u = side.upper()
@@ -106,15 +114,22 @@ def compute_sltp(
 
     tp1_dist = max(atr * tp1_atr * session_scale * vol_tp_mult, sl_distance * rr, tp_min)
     tp2_dist = max(atr * tp2_atr * session_scale * vol_tp_mult, sl_distance * rr * 1.5, tp_min * 2)
+    _max_tp1_pips = float(_exec.get("max_tp1_pips", 0) or 0)
+    _max_tp2_pips = float(_exec.get("max_tp2_pips", 0) or 0)
+    if _max_tp1_pips > 0:
+        tp1_dist = min(tp1_dist, _max_tp1_pips * spec.pip_size)
+    if _max_tp2_pips > 0:
+        tp2_dist = min(tp2_dist, _max_tp2_pips * spec.pip_size)
+    tp3_dist = tp2_dist * 1.5
 
     if side_u == "BUY":
         tp1 = entry + tp1_dist
         tp2 = entry + tp2_dist
-        tp3 = entry + tp2_dist * 1.5
+        tp3 = entry + tp3_dist
     else:
         tp1 = entry - tp1_dist
         tp2 = entry - tp2_dist
-        tp3 = entry - tp2_dist * 1.5
+        tp3 = entry - tp3_dist
 
     trail_mult = rules.get("trailing_stop", {}).get("trail_atr_multiplier", 0.4)
     trailing = atr * trail_mult * session_scale * vol_tp_mult

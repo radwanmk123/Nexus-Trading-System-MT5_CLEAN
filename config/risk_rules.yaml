@@ -5,12 +5,12 @@
 # ─────────────────────────────────────────────────────────
 
 capital:
-  max_risk_per_trade_pct: 2.0
+  max_risk_per_trade_pct: 0.5  # R-01: was 2.0
   # NOTE: live values for daily loss / positions / daily trades are
   # front-configurable at runtime (see shared/runtime_settings.py — defaults
   # daily 20%, 5 positions, 5 trades). The values here are the YAML baseline.
-  max_daily_loss_pct: 20.0
-  max_weekly_drawdown_pct: 25.0
+  max_daily_loss_pct: 2.0      # R-01: was 20.0
+  max_weekly_drawdown_pct: 6.0     # R-01: was 25.0
   # position_size_cap_lots is now DYNAMIC — calculated from equity
   # override only if you want a hard manual cap (0 = auto)
   position_size_cap_lots: 0
@@ -34,6 +34,12 @@ execution:
   max_slippage_pips: 4.0
   min_stop_loss_pips: 5
   min_risk_reward: 1.5          # TP1 must be >= 1.5:1 vs SL distance (high-prob)
+  # I-023: hard caps for M5 scalping. Without these, ATR-based SL on gold
+  # reached 1000+ pips ($10+) and the paper executor closed trades far beyond
+  # the signal stop. 0 = disabled (keep the old ATR-only behaviour).
+  max_sl_pips: 300              # XAUUSD: $3.00
+  max_tp1_pips: 500             # XAUUSD: $5.00
+  max_tp2_pips: 900             # XAUUSD: $9.00
 
 calendar:
   news_blackout_minutes: 0

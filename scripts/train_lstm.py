@@ -75,6 +75,10 @@ def main() -> None:
     ap.add_argument("--extended", action="store_true")
     args = ap.parse_args()
 
+    # P0: يبني من Parquet خارج Dataset المعتمدة — مُعطَّل قبل أي train().
+    from services.nexus_ml.dataset_gate import disabled_path
+
+    disabled_path("scripts.train_lstm")
     X, y, feat_cols = build_dataset(args.symbol, args.horizon, args.extended)
     seqs, labels = make_sequences(X, y, SEQ_LEN)
     up_pct = float(np.mean(labels == 1))

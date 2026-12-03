@@ -37,6 +37,11 @@ class DataStore:
     def __init__(self, db_path: str = "./data/nexus.duckdb") -> None:
         self._db_path = db_path
         self._conn: Any | None = None
+        # DuckDB connections are NOT safe for concurrent execute/fetchall across
+        # worker threads. Several endpoints call _fetch/_run/insert_batch in
+        # parallel; without this lock one coroutine can fetch another query's
+        # result set (seen as IndexError: tuple index out of range -> HTTP 500).
+        self._lock = asyncio.Lock()
 
     @property
     def is_open(self) -> bool:
@@ -99,10 +104,11 @@ class DataStore:
                     loop.run_in_executor(_POOL, lambda: duckdb.connect(db_path)),
                     timeout=timeout_s,
                 )
-                await asyncio.wait_for(
-                    loop.run_in_executor(_POOL, self._create_schemas),
-                    timeout=timeout_s,
-                )
+                async with self._lock:
+                    await asyncio.wait_for(
+                        loop.run_in_executor(_POOL, self._create_schemas),
+                        timeout=timeout_s,
+                    )
                 break
             except (TimeoutError, Exception) as exc:  # noqa: B014 — نلتقط كليهما عمداً
                 last_exc = exc
@@ -340,7 +346,8 @@ class DataStore:
                         ),
                     )
 
-        await loop.run_in_executor(_POOL, _bulk)
+        async with self._lock:
+            await loop.run_in_executor(_POOL, _bulk)
 
     async def insert_trade(
         self,
@@ -805,7 +812,8 @@ class DataStore:
             assert self._conn is not None
             self._conn.execute(sql, params)
 
-        await loop.run_in_executor(_POOL, _exec)
+        async with self._lock:
+            await loop.run_in_executor(_POOL, _exec)
 
     async def _fetch(
         self, sql: str, params: tuple[Any, ...] = (),
@@ -816,4 +824,5 @@ class DataStore:
             assert self._conn is not None
             return self._conn.execute(sql, params).fetchall()
 
-        return await loop.run_in_executor(_POOL, _query)
+        async with self._lock:
+            return await loop.run_in_executor(_POOL, _query)

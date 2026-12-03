@@ -14,6 +14,7 @@ import {
   FlaskConical,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { t } from '@/lib/i18n';
 import AgentFlowchart from '@/components/windows/AgentFlowchart';
 import ActivePositions from '@/components/windows/ActivePositions';
 import AgentConsole from '@/components/windows/AgentConsole';
@@ -46,15 +47,15 @@ import TradeMemoryPanel from '@/components/windows/TradeMemoryPanel';
 import ErgodicIntelligencePanel from '@/components/windows/ErgodicIntelligencePanel';
 
 const SUB_TABS = [
-  { id: 'overview',      label: 'Overview',      icon: LineChart },
-  { id: 'positions',     label: 'Positions',     icon: TrendingUp },
-  { id: 'risk',          label: 'Risk',          icon: Shield },
-  { id: 'news',          label: 'News',          icon: Newspaper },
-  { id: 'agents',        label: 'Agents',        icon: BrainCircuit },
-  { id: 'intelligence',  label: 'Intelligence',  icon: Brain },
-  { id: 'journal',       label: 'Journal',       icon: BookOpen },
-  { id: 'backtest',      label: 'Backtest',      icon: FlaskConical },
-  { id: 'console',       label: 'Console',       icon: Terminal },
+  { id: 'overview',      label: t('tabOverview'),      icon: LineChart },
+  { id: 'positions',     label: t('tabPositions'),     icon: TrendingUp },
+  { id: 'risk',          label: t('tabRisk'),          icon: Shield },
+  { id: 'news',          label: t('tabNews'),          icon: Newspaper },
+  { id: 'agents',        label: t('tabAgents'),        icon: BrainCircuit },
+  { id: 'intelligence',  label: t('tabIntelligence'),  icon: Brain },
+  { id: 'journal',       label: t('tabJournal'),       icon: BookOpen },
+  { id: 'backtest',      label: t('tabBacktest'),      icon: FlaskConical },
+  { id: 'console',       label: t('tabConsole'),       icon: Terminal },
 ] as const;
 
 type SubTabId = (typeof SUB_TABS)[number]['id'];

@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -41,17 +44,32 @@ SPEC_PATH = ROOT / "config" / "broker_specs.json"
 
 
 def load_candles(symbol: str, timeframe: str = "H1") -> pd.DataFrame:
-    con = duckdb.connect(str(DB_PATH), read_only=True)
-    try:
-        rows = con.execute(
-            "SELECT timestamp, open, high, low, close, volume FROM ohlcv "
-            "WHERE symbol = ? AND timeframe = ? ORDER BY timestamp",
-            [symbol, timeframe],
-        ).fetchall()
-    finally:
-        con.close()
-    df = pd.DataFrame(rows, columns=["timestamp", "open", "high", "low", "close", "volume"])
+    # FIX (2026-11-22): nexus-data يفتح nexus.duckdb بحق حصري على Windows —
+    # لا قراءة ولا نسخة ممكنة أثناء التشغيل (PermissionError حتى على open للقراءة).
+    # نجلب الشموع من API nexus-data (نفس مصدر النظام الحي) بترحيل 5000/طلب.
+    data_url = os.getenv("NEXUS_DATA_URL", "http://127.0.0.1:9001").rstrip("/")
+    out: list[dict] = []
+    end: str | None = None
+    while True:
+        params = {"limit": "5000"}
+        if end:
+            params["end"] = end
+        url = f"{data_url}/api/data/ohlcv/{symbol}/{timeframe}?" + urllib.parse.urlencode(params)
+        with urllib.request.urlopen(url, timeout=60) as r:
+            page = json.loads(r.read().decode("utf-8"))
+        if not page:
+            break
+        out.extend(page)
+        end = page[-1]["timestamp"]
+        if len(page) < 5000 or len(out) > 500_000:  # حارس + حارس الحجم
+            break
+    if not out:
+        raise SystemExit(f"لا شموع {symbol}/{timeframe} من {data_url}")
+    df = pd.DataFrame(out)[["timestamp", "open", "high", "low", "close", "volume"]]
     df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True)
+    df = (df.sort_values("timestamp")
+            .drop_duplicates(subset=["timestamp"], keep="last")
+            .reset_index(drop=True))
     return df
 
 
@@ -233,6 +251,10 @@ def main() -> None:
     ap.add_argument("--gated", action="store_true", help="P9 gates: TRENDING-only regime filter")
     args = ap.parse_args()
 
+    # P0: الباكتست يعيد تدريب XGB داخل run() بلا Dataset معتمدة — مُعطَّل.
+    from services.nexus_ml.dataset_gate import disabled_path
+
+    disabled_path("scripts.backtest_strategy")
     res = run(args.symbol, args.horizon, [float(x) for x in args.thresholds.split(",")], gated=args.gated)
     suffix = "_gated" if args.gated else ""
     md = [

@@ -83,6 +83,10 @@ def compute_features(candles: list[dict]) -> list[dict]:
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 async def main(symbol: str, min_samples: int, dry_run: bool) -> None:
+    # P0: محفّز قديم يعيد بناء features من Redis ثم يطلب تدريباً بلا dataset_id.
+    from services.nexus_ml.dataset_gate import disabled_path
+
+    disabled_path("bootstrap_ensemble")
     r = aioredis.from_url(REDIS_URL, decode_responses=True)
     history_key = _HISTORY_KEY_TPL.format(symbol=symbol)
 

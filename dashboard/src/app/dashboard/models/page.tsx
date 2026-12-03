@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState, useCallback } from 'react';
+import Link from 'next/link';
 import {
   Cpu,
   Network,
@@ -19,8 +20,10 @@ import {
   Gamepad2,
   Activity,
   GitBranch,
+  Globe,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { APPROVED_DATASET_ID, APPROVED_SYMBOL, APPROVED_TIMEFRAME } from '@/lib/training-dataset';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:9000';
 
@@ -43,6 +46,13 @@ interface ModelPerformance {
   last_trained: string;
   training_time_sec: number;
   metrics_source?: string;
+  backtest_metrics?: {
+    source?: string;
+    total_trades?: number;
+    win_rate?: number;
+    profit_factor?: number;
+    sharpe_ratio?: number;
+  } | null;
   equity_curve: number[];
   recent_signals: Array<{
     direction: string;
@@ -108,6 +118,43 @@ function MiniEquityChart({ data, color = '#00f5ff' }: { data: number[]; color?: 
   );
 }
 
+function AuxTrainButton({ modelType }: { modelType: 'hmm' | 'lstm' }) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  const train = async () => {
+    setBusy(true); setMsg('');
+    try {
+      const res = await fetch(`${API}/api/ml/traders/train`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model_types: [modelType],
+          symbols: [APPROVED_SYMBOL],
+          timeframes: [APPROVED_TIMEFRAME],
+          dataset_id: APPROVED_DATASET_ID,
+        }),
+      });
+      if (!res.ok) {
+        let d = `HTTP ${res.status}`;
+        try { const b = await res.json(); if (b?.detail) d = typeof b.detail === 'string' ? b.detail : JSON.stringify(b.detail); } catch {}
+        setMsg(d);
+      } else setMsg('Training started');
+    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
+    setTimeout(() => setBusy(false), 3000);
+  };
+  return (
+    <span className="flex items-center gap-2">
+      <button
+        onClick={train}
+        disabled={busy}
+        className="rounded border border-border-accent px-2 py-1 text-[10px] text-neon-cyan disabled:opacity-50"
+      >
+        {busy ? 'Training...' : `Train ${modelType.toUpperCase()}`}
+      </button>
+      {msg && <span className="text-[9px] text-text-muted">{msg}</span>}
+    </span>
+  );
+}
+
 function ModelPanel({ perf, accentColor, modelKey, training, onTrain }: {
   perf: ModelPerformance | null;
   accentColor: string;
@@ -140,9 +187,9 @@ function ModelPanel({ perf, accentColor, modelKey, training, onTrain }: {
         {perf.metrics_source === 'live_account' && (
           <span
             className="flex items-center gap-1 text-[10px] text-neon-green bg-bg-card px-2 py-0.5 rounded border border-neon-green/30"
-            title="Sharpe, Sortino, drawdown and trades are computed from closed MT5 trades — not from the training/backtest cache."
+            title="Closed demo-account trades tagged for this model AND closed after its last training — not training/backtest results."
           >
-            <CheckCircle2 className="h-3 w-3" /> Live trades
+            <CheckCircle2 className="h-3 w-3" /> Trades since training
           </span>
         )}
         {perf.metrics_source === 'unavailable' && (
@@ -201,6 +248,14 @@ function ModelPanel({ perf, accentColor, modelKey, training, onTrain }: {
             <div className="flex justify-between"><span className="text-text-muted">Expectancy</span><span className={perf.expectancy > 0 ? 'text-neon-green' : 'text-neon-red'}>{perf.expectancy.toFixed(4)}</span></div>
             <div className="flex justify-between"><span className="text-text-muted">Sortino</span><span className={perf.sortino_ratio > 0 ? 'text-neon-cyan' : 'text-text-muted'}>{perf.sortino_ratio.toFixed(2)}</span></div>
             <div className="col-span-2 flex justify-between"><span className="text-text-muted">Last Trained</span><span className="text-text-secondary">{perf.last_trained ? new Date(perf.last_trained).toLocaleString() : 'Never'}</span></div>
+            {perf.backtest_metrics && (
+              <div className="col-span-2 flex justify-between border-t border-border-primary/20 pt-1 mt-1">
+                <span className="text-text-muted">Held-out test ({perf.backtest_metrics.source ?? 'backtest'})</span>
+                <span className="text-neon-cyan">
+                  WR {(Number(perf.backtest_metrics.win_rate ?? 0) * 100).toFixed(2)}% · PF {(perf.backtest_metrics.profit_factor ?? 0).toFixed(2)} · {(perf.backtest_metrics.total_trades ?? 0).toLocaleString()} sim trades
+                </span>
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -293,6 +348,8 @@ function HMMPanel() {
       <div className="flex items-center gap-2">
         <span className="text-[10px] font-mono text-text-muted">Hidden Markov Model — 4-state Regime Detection</span>
         {loading && <RefreshCw className="h-3 w-3 animate-spin text-text-muted" />}
+        <div className="flex-1" />
+        <AuxTrainButton modelType="hmm" />
       </div>
 
       {/* Current regime */}
@@ -464,6 +521,7 @@ function LstmPanel() {
           <CheckCircle2 className="h-3 w-3" /> Fitted · {st.input_features} features · seq {st.seq_len}
         </span>
         <div className="flex-1" />
+        <AuxTrainButton modelType="lstm" />
         <button onClick={load} className="text-text-muted hover:text-text-secondary p-1">
           <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />
         </button>
@@ -519,35 +577,113 @@ function LstmPanel() {
 function SentimentPanel() {
   const [st, setSt] = useState<SentimentStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
+
+  const fetchSentiment = useCallback(async (initial = false) => {
+    if (initial) setLoading(true);
+    try {
+      const res = await fetch(`${API}/api/ml/ensemble/sentiment`);
+      if (res.ok) {
+        setSt(await res.json());
+        setFetchError('');
+      } else {
+        setFetchError(`ML service unavailable (HTTP ${res.status})`);
+      }
+    } catch {
+      setFetchError('ML service unavailable — restart with START-NEXUS.bat');
+    }
+    if (initial) setLoading(false);
+  }, []);
+
+  const testEndpoint = useCallback(async () => {
+    try {
+      const res = await fetch(`${API}/api/ml/ensemble/sentiment`, { method: 'GET', headers: { 'Content-Type': 'application/json' } });
+      const data = await res.json();
+      if (res.ok) {
+        alert(`✅ Endpoint OK\nSymbol: ${data.symbol}\nConfigured: ${data.configured}\nReason: ${data.reason?.substring(0, 50)}...\nLatest scores: ${JSON.stringify(data.latest_scores)}`);
+      } else {
+        alert(`❌ HTTP ${res.status}: ${data.detail || 'Unknown error'}`);
+      }
+    } catch (err) {
+      alert(`❌ Connection failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
+    }
+  }, [API]);
 
   useEffect(() => {
-    (async () => {
-      try {
-        const res = await fetch(`${API}/api/ml/ensemble/sentiment`);
-        if (res.ok) setSt(await res.json());
-      } catch {/* silent */}
-      setLoading(false);
-    })();
-  }, []);
+    fetchSentiment(true);
+    const id = setInterval(() => fetchSentiment(false), 30000);
+    return () => clearInterval(id);
+  }, [fetchSentiment]);
 
   if (loading) return <div className="flex items-center justify-center py-12 text-text-muted text-xs"><RefreshCw className="h-4 w-4 animate-spin mr-2" />Loading…</div>;
 
+  const scores = st?.latest_scores ?? null;
+  const hasScores = !!scores && Object.keys(scores).length > 0;
+
   return (
     <div className="space-y-3">
-      <div className="rounded-lg border border-neon-gold/30 bg-neon-gold/5 p-4 flex items-start gap-3">
-        <AlertCircle className="h-5 w-5 text-neon-gold mt-0.5 shrink-0" />
-        <div>
-          <p className="text-sm font-bold text-neon-gold">Not Configured — Disabled</p>
-          <p className="text-xs text-text-muted mt-1" dir="auto">{st?.reason ?? 'Sentiment model not linked yet.'}</p>
-          <p className="text-[10px] text-text-muted mt-2 font-mono">symbol: {st?.symbol ?? 'XAUUSD'} · ensemble weight: sentiment = 0.10 (inactive while unconfigured)</p>
+      {fetchError ? (
+        <div className="rounded-lg border border-neon-red/30 bg-neon-red/5 p-4 flex items-start gap-3">
+          <AlertCircle className="h-5 w-5 text-neon-red mt-0.5 shrink-0" />
+          <div>
+            <p className="text-sm font-bold text-neon-red">ML service busy — retrying…</p>
+            <p className="text-xs text-text-muted mt-1" dir="auto">{fetchError}</p>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="rounded-lg border border-neon-gold/30 bg-neon-gold/5 p-4 flex items-start gap-3">
+          <AlertCircle className="h-5 w-5 text-neon-gold mt-0.5 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p className={`text-sm font-bold ${st?.configured ? 'text-neon-cyan' : 'text-neon-gold'}`}>
+              {st?.configured ? 'Configured — inference-only (no training)' : 'Awaiting local FinBERT cache'}
+            </p>
+            <p className="text-xs text-text-muted mt-1" dir="auto">{st?.reason ?? 'FinBERT scorer — no fit() required.'}</p>
+            <p className="text-[10px] text-text-muted mt-2 font-mono">symbol: {st?.symbol ?? 'XAUUSD'} · ensemble weight: sentiment = 0.10 (active when a point-in-time headline is scored)</p>
+          </div>
+        </div>
+      )}
+
       <div className="rounded-lg border border-border-primary/20 bg-bg-primary p-3">
-        <span className="text-[10px] font-mono text-text-muted uppercase block mb-2">Planned wiring (P10+)</span>
+        <div className="flex items-center justify-between mb-2">
+          <span className="text-[10px] font-mono text-text-muted uppercase">Latest sentiment scores</span>
+          <div className="flex items-center gap-1">
+            <button onClick={() => fetchSentiment(false)} className="text-text-muted hover:text-text-secondary p-0.5" title="Refresh">
+              <RefreshCw className="h-3 w-3" />
+            </button>
+            <button onClick={() => testEndpoint()} className="text-text-muted hover:text-text-secondary p-0.5" title="Test endpoint">
+              <Globe className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+        {hasScores ? (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+            {(['positive', 'negative', 'neutral', 'compound'] as const).map((k) => {
+              const v = Number(scores?.[k] ?? 0);
+              const color = k === 'positive' ? 'text-neon-cyan' : k === 'negative' ? 'text-neon-red' : k === 'compound' ? (v >= 0 ? 'text-neon-cyan' : 'text-neon-red') : 'text-text-primary';
+              return (
+                <div key={k} className="rounded border border-border-primary/20 bg-bg-card px-2 py-1.5">
+                  <div className="text-[10px] text-text-muted uppercase">{k}</div>
+                  <div className={`text-sm font-bold ${color}`}>{v.toFixed(4)}</div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="text-[11px] text-text-muted" dir="auto">
+            {st?.configured
+              ? 'No headline scored yet — scores will appear after the first point-in-time headline is processed.'
+              : 'Sentiment scores unavailable until FinBERT is configured.'}
+          </p>
+        )}
+      </div>
+
+      <div className="rounded-lg border border-border-primary/20 bg-bg-primary p-3">
+        <span className="text-[10px] font-mono text-text-muted uppercase block mb-2">Current wiring</span>
         <ul className="text-[11px] text-text-muted space-y-1 list-disc list-inside">
-          <li>FinBERT headline scorer → <span className="font-mono" dir="ltr">models_store/XAUUSD/sentiment/</span></li>
-          <li>Headline feed from nexus-news calendar + economic headlines</li>
-          <li>Vote joins the weighted ensemble once the model file exists</li>
+          <li>FinBERT <span className="font-mono" dir="ltr">ProsusAI/finbert</span> — local HF cache only, no API key, no fit()</li>
+          <li>Headlines from news cache / MT5 economic calendar, point-in-time filtered</li>
+          <li>Vote joins the weighted ensemble (0.10) when a headline is scored; neutral abstains</li>
+          <li>Service unavailable = ML service down; restart with START-NEXUS.bat</li>
         </ul>
       </div>
     </div>
@@ -580,12 +716,29 @@ export default function ModelsPage() {
 
   const handleTrain = async (modelType: string) => {
     setTrainingModel(modelType);
+    setError('');
     try {
-      await fetch(`${API}/api/ml/traders/train`, {
+      const res = await fetch(`${API}/api/ml/traders/train`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model_types: [modelType] }),
+        body: JSON.stringify({
+          model_types: [modelType],
+          symbols: [APPROVED_SYMBOL],
+          timeframes: [APPROVED_TIMEFRAME],
+          dataset_id: APPROVED_DATASET_ID,
+        }),
       });
-    } catch {/* silent */}
+      if (!res.ok) {
+        // لا نُخفى الفشل: نعرض سبب البوابة/التحقق (422/409).
+        let detail = `HTTP ${res.status}`;
+        try {
+          const body = await res.json();
+          if (body?.detail) detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
+        } catch {/* no body */}
+        setError(`Training request rejected: ${detail}`);
+      }
+    } catch (err) {
+      setError(`Training request failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
     setTimeout(() => { setTrainingModel(null); fetchAll(); }, 3000);
   };
 
@@ -622,7 +775,15 @@ export default function ModelsPage() {
         </button>
       </div>
 
-      {error && (
+      {/* F2: روابط الصفحات التفصيلية (داخل Models فقط، بدون تغيير URLs) */}
+      <div className="flex flex-wrap items-center gap-2 px-1 text-[10px] font-mono">
+        <span className="text-text-muted">Model Details:</span>
+        <Link href="/dashboard/ml-models" className="px-2 py-1 rounded border border-neon-cyan/30 text-neon-cyan hover:bg-neon-cyan/10 transition-colors">ML Trader</Link>
+        <Link href="/dashboard/deep-learning" className="px-2 py-1 rounded border border-neon-purple/30 text-neon-purple hover:bg-neon-purple/10 transition-colors">DL Trader</Link>
+        <Link href="/dashboard/reinforcement-learning" className="px-2 py-1 rounded border border-neon-green/30 text-neon-green hover:bg-neon-green/10 transition-colors">RL Trader</Link>
+      </div>
+
+      {error && !['hmm', 'lstm', 'sentiment'].includes(activeTab) && (
         <div className="flex items-center gap-2 px-3 py-1.5 rounded bg-neon-red/10 border border-neon-red/20 text-[10px] text-neon-red">
           <AlertCircle className="h-3 w-3" /> {error}
         </div>

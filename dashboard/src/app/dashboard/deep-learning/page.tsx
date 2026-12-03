@@ -16,6 +16,7 @@ import {
   Brain,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { APPROVED_DATASET_ID, APPROVED_SYMBOL, APPROVED_TIMEFRAME } from '@/lib/training-dataset';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:9000';
 
@@ -130,13 +131,29 @@ export default function DeepLearningPage() {
 
   const handleTrain = async () => {
     setTraining(true);
+    setError('');
     try {
-      await fetch(`${API}/api/ml/traders/train`, {
+      const res = await fetch(`${API}/api/ml/traders/train`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model_types: ['dl'] }),
+        body: JSON.stringify({
+          model_types: ['dl'],
+          symbols: [APPROVED_SYMBOL],
+          timeframes: [APPROVED_TIMEFRAME],
+          dataset_id: APPROVED_DATASET_ID,
+        }),
       });
-    } catch {}
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const body = await res.json();
+          if (body?.detail) detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
+        } catch {/* no body */}
+        setError(`Training request rejected: ${detail}`);
+      }
+    } catch (err) {
+      setError(`Training request failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
     setTimeout(() => { setTraining(false); fetchStatus(); }, 3000);
   };
 

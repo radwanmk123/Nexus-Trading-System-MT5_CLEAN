@@ -16,6 +16,8 @@ import numpy as np
 from sklearn.metrics import accuracy_score, classification_report, f1_score
 from sklearn.model_selection import TimeSeriesSplit
 
+from services.nexus_ml.dataset_gate import guard  # noqa: E402 — P0: حارس إلزامي
+
 logger = logging.getLogger(__name__)
 
 
@@ -70,9 +72,16 @@ class LightGBMRegimeModel:
         self._feature_names: list[str] = list(REGIME_FEATURE_COLS)
         self._is_fitted = False
         self._train_metrics: dict[str, float] = {}
+        # FIX (2026-11-22): keep a direct Booster reference. The old load()
+        # shoved a Booster into the sklearn wrapper via ``model._Booster``,
+        # but sklearn's check_is_fitted still raised NotFittedError on the
+        # next predict — every "LGBM regime prediction failed" in the log
+        # came from that.
+        self._booster: lgb.Booster | None = None
 
     # ── Training ──────────────────────────────────────────────────────────
 
+    @guard
     def train(
         self,
         X: np.ndarray,
@@ -125,6 +134,7 @@ class LightGBMRegimeModel:
         }
 
         self.model.fit(X, y)
+        self._booster = self.model.booster_
         self._is_fitted = True
 
         logger.info("Final regime metrics: %s", self._train_metrics)
@@ -140,9 +150,21 @@ class LightGBMRegimeModel:
         if features.ndim == 1:
             features = features.reshape(1, -1)
 
-        proba = self.model.predict_proba(features)[0]
-        regime_idx = int(np.argmax(proba))
-        confidence = float(proba[regime_idx])
+        if self._booster is not None:
+            # Loaded-from-disk path: the sklearn wrapper was never .fit(), so
+            # predict_proba would raise NotFittedError. Use the Booster
+            # directly — multiclass returns one proba vector per row.
+            raw = self._booster.predict(
+                features, num_iteration=self._booster.best_iteration or None
+            )
+            proba = np.asarray(raw, dtype=np.float64)
+        else:
+            proba = np.asarray(self.model.predict_proba(features), dtype=np.float64)
+        if proba.ndim == 1:
+            proba = proba.reshape(1, -1)
+        row = proba[0]
+        regime_idx = int(np.argmax(row))
+        confidence = float(row[regime_idx])
         return VolatilityRegime(regime_idx), confidence
 
     def predict_regime_name(self, features: np.ndarray) -> tuple[str, float]:
@@ -152,7 +174,15 @@ class LightGBMRegimeModel:
     def predict_batch(self, X: np.ndarray) -> list[tuple[VolatilityRegime, float]]:
         if not self._is_fitted:
             raise RuntimeError("Model not fitted — call train() first")
-        proba = self.model.predict_proba(X)
+        if self._booster is not None:
+            raw = self._booster.predict(
+                X, num_iteration=self._booster.best_iteration or None
+            )
+            proba = np.asarray(raw, dtype=np.float64)
+        else:
+            proba = np.asarray(self.model.predict_proba(X), dtype=np.float64)
+        if proba.ndim == 1:
+            proba = proba.reshape(1, -1)
         results = []
         for row in proba:
             idx = int(np.argmax(row))
@@ -164,7 +194,10 @@ class LightGBMRegimeModel:
     def feature_importance(self) -> dict[str, float]:
         if not self._is_fitted:
             return {}
-        raw = self.model.feature_importances_
+        if self._booster is not None:
+            raw = self._booster.feature_importance(importance_type="split")
+        else:
+            raw = self.model.feature_importances_
         names = self._feature_names or [f"f{i}" for i in range(len(raw))]
         total = float(raw.sum()) or 1.0
         normalised = raw / total
@@ -176,7 +209,9 @@ class LightGBMRegimeModel:
     def save(self, path: str | Path, mlflow_run: bool = True) -> str:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.model.booster_.save_model(str(path))
+        # FIX (2026-11-22): work even after load() (wrapper has no booster_).
+        booster = self._booster if self._booster is not None else self.model.booster_
+        booster.save_model(str(path))
         logger.info("Regime model saved to %s", path)
 
         if mlflow_run:
@@ -197,8 +232,7 @@ class LightGBMRegimeModel:
         if not path.exists():
             raise FileNotFoundError(f"No model file at {path}")
         booster = lgb.Booster(model_file=str(path))
-        self.model._Booster = booster
-        self.model._n_classes = 4
+        self._booster = booster
         self._is_fitted = True
         logger.info("Regime model loaded from %s", path)
 

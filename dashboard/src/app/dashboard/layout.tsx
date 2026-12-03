@@ -23,6 +23,7 @@ import {
   Map as RoadmapIcon,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { t, formatUsd } from '@/lib/i18n';
 import { apiClient } from '@/lib/api-client';
 import { useDashboardStore } from '@/stores/dashboardStore';
 import type { Timeframe, TradingMode } from '@/types';
@@ -82,15 +83,15 @@ function GatewaySettingsHydrator() {
 }
 
 const NAV_ITEMS = [
-  { href: '/dashboard',                       label: 'Trading',    icon: LayoutDashboard },
-  { href: '/dashboard/strategies',             label: 'Strategies', icon: BrainCircuit },
-  { href: '/dashboard/models',                 label: 'Models',     icon: Cpu },
-  { href: '/dashboard/model-comparison',       label: 'Compare',    icon: Trophy },
-  { href: '/dashboard/history',                label: 'History',    icon: History },
-  { href: '/dashboard/data-import',            label: 'Data Import', icon: Database2 },
-  { href: '/dashboard/roadmap',                label: 'Roadmap',    icon: RoadmapIcon },
-  { href: '/dashboard/settings',               label: 'Settings',   icon: Settings },
-  { href: '/dashboard/capabilities',           label: 'Capabilities', icon: ListChecks },
+  { href: '/dashboard',                       label: t('navTrading'),    icon: LayoutDashboard },
+  { href: '/dashboard/strategies',             label: t('navStrategies'), icon: BrainCircuit },
+  { href: '/dashboard/models',                 label: t('navModels'),     icon: Cpu },
+  { href: '/dashboard/model-comparison',       label: t('navCompare'),    icon: Trophy },
+  { href: '/dashboard/history',                label: t('navHistory'),    icon: History },
+  { href: '/dashboard/data-import',            label: t('navDataImport'), icon: Database2 },
+  { href: '/dashboard/roadmap',                label: t('navRoadmap'),    icon: RoadmapIcon },
+  { href: '/dashboard/settings',               label: t('navSettings'),   icon: Settings },
+  { href: '/dashboard/capabilities',           label: t('navCapabilities'), icon: ListChecks },
 ];
 
 function LiveConfirmModal({
@@ -105,24 +106,23 @@ function LiveConfirmModal({
       <div className="w-full max-w-sm mx-4 rounded-xl border border-neon-red/40 bg-bg-card shadow-[0_0_40px_rgba(255,23,68,0.2)]">
         <div className="flex items-center gap-2 px-4 py-3 border-b border-border-primary">
           <AlertTriangle className="h-4 w-4 text-neon-red shrink-0" />
-          <span className="text-sm font-bold text-neon-red">Activar Trading en Vivo</span>
+          <span className="text-sm font-bold text-neon-red">{t('liveConfirmTitle')}</span>
           <button onClick={onCancel} className="ml-auto text-text-muted hover:text-text-primary">
             <X className="h-4 w-4" />
           </button>
         </div>
         <div className="px-4 py-4 space-y-3">
           <p className="text-xs text-text-secondary leading-relaxed">
-            Vas a cambiar a <span className="text-neon-red font-semibold">modo LIVE</span>.
-            Las órdenes de los agentes se ejecutarán con dinero real en MetaTrader 5.
+            {t('liveConfirmBody')}
           </p>
           <ul className="space-y-1 text-xs text-text-muted">
             <li className="flex items-center gap-1.5">
               <span className="h-1 w-1 rounded-full bg-neon-red shrink-0" />
-              Asegúrate de que MT5 está conectado y autenticado
+              {t('liveConfirmNote1')}
             </li>
             <li className="flex items-center gap-1.5">
               <span className="h-1 w-1 rounded-full bg-neon-red shrink-0" />
-              El Kill Switch desactiva todo inmediatamente si es necesario
+              {t('liveConfirmNote2')}
             </li>
           </ul>
         </div>
@@ -131,13 +131,13 @@ function LiveConfirmModal({
             onClick={onCancel}
             className="flex-1 px-3 py-2 rounded-lg text-xs font-medium bg-bg-secondary border border-border-primary text-text-secondary hover:text-text-primary transition-all"
           >
-            Cancelar
+            {t('cancel')}
           </button>
           <button
             onClick={onConfirm}
             className="flex-1 px-3 py-2 rounded-lg text-xs font-bold bg-neon-red/10 border border-neon-red/40 text-neon-red hover:bg-neon-red/20 transition-all"
           >
-            Confirmar — ir a LIVE
+            {t('confirmLive')}
           </button>
         </div>
       </div>
@@ -217,7 +217,7 @@ function ModeToggle() {
                 )}
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-neon-green shrink-0" />
-                Paper Trading
+                {t('paperTrading')} (PAPER)
               </button>
               <button
                 onClick={handleRequestLive}
@@ -227,7 +227,7 @@ function ModeToggle() {
                 )}
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-neon-red shrink-0 animate-pulse" />
-                MT5 Live
+                {t('liveTrading')} (LIVE)
               </button>
             </div>
           </>
@@ -242,14 +242,13 @@ function BalanceDisplay() {
   const equity = useDashboardStore((s) => s.account.equity);
   const dailyPnL = useDashboardStore((s) => s.account.dailyPnL);
 
-  const fmt = (n: number) =>
-    n.toLocaleString('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 });
+  const fmt = (n: number) => formatUsd(n);
 
   return (
     <div className="hidden md:flex items-center gap-2 lg:gap-3 px-2 lg:px-3 py-1 rounded-md bg-bg-card border border-border-primary/30">
       <div className="flex items-center gap-1.5">
         <Wallet className="h-3 w-3 text-neon-gold" />
-        <span className="text-[10px] text-text-muted font-mono">BAL</span>
+        <span className="text-[10px] text-text-muted font-mono">{t('balance')}</span>
         <span className="text-[11px] font-mono font-bold text-neon-gold">{fmt(balance)}</span>
       </div>
       {dailyPnL !== 0 && (
@@ -267,7 +266,7 @@ function BalanceDisplay() {
         <>
           <div className="h-3 w-px bg-border-primary" />
           <div className="flex items-center gap-1">
-            <span className="text-[10px] text-text-muted font-mono">EQ</span>
+            <span className="text-[10px] text-text-muted font-mono">t('equity')</span>
             <span className="text-[11px] font-mono text-text-secondary">{fmt(equity)}</span>
           </div>
         </>
@@ -300,7 +299,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         <div className="flex items-center justify-center gap-2 h-6 bg-neon-red/15 border-b border-neon-red/30 shrink-0">
           <Shield className="h-3 w-3 text-neon-red" />
           <span className="text-[10px] font-mono font-bold text-neon-red uppercase tracking-widest">
-            KILL SWITCH ACTIVO — TRADING PAUSADO
+            t('killSwitchActive')
           </span>
         </div>
       )}

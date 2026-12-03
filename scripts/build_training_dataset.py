@@ -96,9 +96,38 @@ def build_dataset(symbol: str, timeframe: str, db_path: str,
     if df.empty:
         raise SystemExit(f"لا شموع لـ {symbol}/{timeframe}")
     df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True).dt.tz_localize(None)
+    # FIX (2026-11-22): شموع مستوردة بلا open (NULL) كانت تفسد كل ما يعتمد
+    # عليها (tick_imbalance، o_open للباكتيست) — نملأها من close كاحتياط.
+    _open_num = pd.to_numeric(df["open"], errors="coerce")
+    _bad_open = int(_open_num.isna().sum())
+    if _bad_open:
+        print(f"تحذير: {_bad_open} شمعة بلا open — تُملأ من close")
+        df["open"] = _open_num.fillna(pd.to_numeric(df["close"], errors="coerce"))
     df = df.reset_index(drop=True)
 
     feats = calculate_all(df.copy())
+
+    # FIX (2026-11-22): محاذاة المخطط الحي (40 ميزة من /api/features XAUUSD M5).
+    # - قابلة للحساب تاريخياً بنفس دوال الإنتاج: atr_14, atr_normalized, tick_imbalance.
+    # - بلا تاريخ متاح (سياق cross-asset DXY/US10Y + trend composite لكل شمعة):
+    #   تُملأ 0.0 حتى تبقى أعمدة المخطط موحّدة مع التشغيل الحي — تعامَل كإشارة صامتة.
+    from services.nexus_features.volatility import calculate_atr_normalized
+    feats["atr_14"] = feats["atr"] if "atr" in feats.columns else 0.0
+    feats["atr_normalized"] = calculate_atr_normalized(feats)
+    for _w in (20, 5):
+        _buy_vol = (feats["close"] >= feats["open"]).astype(float) * feats["volume"]
+        _vol_sum = feats["volume"].rolling(_w).sum()
+        feats[f"tick_imbalance_{_w}"] = (
+            _buy_vol.rolling(_w).sum() / _vol_sum.where(_vol_sum > 0, other=np.nan)
+        ).fillna(0.5)
+    for _c in (
+        "trend_strength", "trend_score",
+        "dxy_level", "dxy_change_5d", "dxy_rsi_14", "dxy_trend_score",
+        "us10y_level", "us10y_change_5d",
+        "gold_dxy_divergence", "corr_gold_dxy_20", "cross_asset_signal_pts",
+    ):
+        if _c not in feats.columns:
+            feats[_c] = 0.0
     # الميزات المضافة لاحقاً (سبريد/تقويم) تُحسب أسفل — لا تُدرج في هذا الفحص
     later_added = {"spread_real", "eco_min_to_next_high", "eco_surprise_last24h", "eco_events_24h_back"}
     missing = [c for c in feature_names if c not in feats.columns and c not in later_added]
@@ -275,6 +304,9 @@ def store_dataset(db_path: str, dataset_id: str, fhash: str, data_source: str,
     col_list = ["dataset_id", "schema_version", "feature_schema_hash", "data_source",
                 "created_at", "split", "timestamp", "y", "sample_weight", "horizon_bars"]
     col_list += [f"f_{f}" for f in feature_names]
+    # FIX (2026-11-22): أعمدة o_* كانت تُحسب ولا تُدرج في الإدراج الصريح
+    # فخزنت NULL — ومُرشّح NaN في traders_api أسقط كل الصفوف (rows=0).
+    col_list += ["o_open", "o_high", "o_low", "o_close", "o_volume"]
 
     con.execute(f"CREATE OR REPLACE TEMP TABLE {stage} AS SELECT * FROM training_dataset LIMIT 0")
     stage_df = pd.DataFrame({
@@ -298,7 +330,11 @@ def store_dataset(db_path: str, dataset_id: str, fhash: str, data_source: str,
     stage_df["o_close"] = data["close"].to_numpy(dtype="float64")
     stage_df["o_volume"] = data["volume"].to_numpy(dtype="float64")
     con.register("stage_df_view", stage_df)
-    con.execute(f"INSERT INTO {stage} SELECT * FROM stage_df_view")
+    # FIX (2026-11-22): الإدراج بأعمدة صريحة — جدول training_dataset قد يحمل
+    # أعمدة من مخططات أقدم (spread_real/eco_*) غير موجودة في هذا الـdataset؛
+    # الإدراج بـSELECT * كان يفشل بـBinder Error (59 vs 55 عمود).
+    col_sql = ", ".join(f'"{c}"' for c in col_list)
+    con.execute(f"INSERT INTO {stage} ({col_sql}) SELECT {col_sql} FROM stage_df_view")
     con.execute(f"INSERT INTO training_dataset SELECT * FROM {stage}")
     con.execute(f"DROP VIEW IF EXISTS stage_df_view")
     con.execute(f"DROP TABLE IF EXISTS {stage}")

@@ -1,0 +1,107 @@
+NEXUS TRADER - LAUNCHER PACKAGE
+================================
+
+المسار المستهدف:
+D:\Nexus-Trading-System-MT5_CLEAN
+
+محتويات الحزمة:
+----------------
+START-NEXUS.bat          تشغيل النظام بالنقر المزدوج.
+STOP-NEXUS.bat           إيقاف النظام بالنقر المزدوج.
+START-NEXUS.ps1          منطق التشغيل والفحوصات.
+STOP-NEXUS.ps1           منطق الإيقاف المنظم.
+nexus_stack_manager.py   مشرف العمليات والسجلات.
+
+النطاق الحالي:
+--------------
+تشغّل هذه الحزمة المكونات التي تم التحقق منها حتى الآن فقط:
+- Redis 7 Alpine داخل Ubuntu-24.04 / WSL2، على المنفذ 6379.
+- nexus-api على المنفذ 9000.
+- nexus-ml على المنفذ 9003.
+- nexus-risk على المنفذ 9006.
+- لوحة Next.js Production على المنفذ 3100.
+
+لا تشغّل هذه الحزمة بقية الخدمات بعد (data, features, agents, news,
+executor, monitor). سنضيفها لاحقاً بعد اختبار كل خدمة واعتماد اعتمادياتها.
+
+التثبيت لأول مرة:
+-----------------
+1. فك ضغط ZIP.
+2. انسخ الملفات الستة الموجودة داخل مجلد NEXUS_START_STOP_PACKAGE إلى:
+   D:\Nexus-Trading-System-MT5_CLEAN
+   يجب أن تصبح الملفات مباشرة في جذر المشروع، بجانب run.py و .env.
+3. تأكد من وجود:
+   .venv\Scripts\python.exe
+   .env وفيه NEXUS_TRADING_MODE=paper
+   dashboard\.next\BUILD_ID
+4. قبل أول تشغيل مُدار، أوقف التشغيل اليدوي الحالي حتى لا تتكرر الخدمات:
+   - نافذة مشرف run.py التي بدأت nexus-api و nexus-ml: اضغط Ctrl+C فيها.
+   - نافذة مشرف run.py التي بدأت nexus-risk: اضغط Ctrl+C فيها.
+   - نافذة dashboard التي تشغل npm run start: اضغط Ctrl+C فيها.
+   لا تستخدم taskkill على كل عمليات Python أو Node عشوائياً.
+   يمكن ترك Redis يعمل؛ START-NEXUS يتحقق منه ويعيد استخدام حاوية nexus-redis الموجودة.
+5. تأكد أن المنافذ 3100 و9000 و9003 و9006 أصبحت خالية.
+6. انقر نقراً مزدوجاً على START-NEXUS.bat.
+7. قد تطلب Ubuntu كلمة مرور Linux عند تنفيذ sudo. اكتبها في موجه WSL واضغط Enter؛
+   الأحرف لا تظهر أثناء الكتابة وهذا طبيعي.
+
+الاستخدام اليومي:
+-----------------
+- التشغيل: انقر نقراً مزدوجاً START-NEXUS.bat.
+- الإيقاف: انقر نقراً مزدوجاً STOP-NEXUS.bat.
+- لوحة التحكم: http://127.0.0.1:3100
+- API health: http://127.0.0.1:9000/health
+- ML health: http://127.0.0.1:9003/health
+- Risk health: http://127.0.0.1:9006/health
+
+سلوك التشغيل:
+-------------
+- يرفض التشغيل إذا كانت منافذ تطبيق NEXUS (3100, 9000, 9003, 9006) مستخدمة،
+  لتجنب تشغيل نسختين من الخدمات.
+- لا يعتبر 6379 تعارضاً إذا كان Redis موجوداً بالفعل؛ بل يبدأ Docker عند الحاجة،
+  ويتأكد من أن Redis يجيب PONG وأن الإصدار الرئيسي 7.
+- يتحقق من NEXUS_TRADING_MODE=paper قبل بدء الخدمات.
+- يفرض PAPER mode على مشرف الخدمات.
+- يبدأ واجهة Production باستخدام npm start، ولا يحذف dashboard\.next.
+- يحتفظ بعملية WSL keepalive ما دام النظام يعمل حتى لا تتوقف Docker عند خروج
+  نافذة WSL التفاعلية.
+- لا يبدأ MT5، ولا يدرّب النماذج، ولا يغير إعدادات المخاطر، ولا يفعّل LIVE.
+
+سلوك الإيقاف وحفظ البيانات:
+---------------------------
+- يطلب من المشرف إيقاف الخدمات والواجهة، وينتظر اكتمال الإغلاق.
+- يوقف حاوية nexus-redis بطريقة Docker stop.
+- لا ينفذ docker compose down ولا docker volume rm ولا docker system prune.
+- لا يحذف بيانات AOF/RDB أو volume nexus-redis-data أو DuckDB أو النماذج.
+- إذا لم يكتمل الإيقاف خلال المهلة، لا يقتل المشرف قسراً؛ افحص السجلات أولاً.
+
+السجلات والحالة:
+---------------
+logs\nexus-manager.log
+logs\nexus-services.log
+logs\nexus-dashboard.log
+.nexus-runtime\state.json
+.nexus-runtime\manager-stdout.log
+.nexus-runtime\manager-stderr.log
+
+إذا كانت حالة بدء التشغيل degraded، راجع state.json وسجلات الخدمات. وجود عملية
+Python وحده لا يعني أن الخدمة Healthy؛ اعتمد على نقاط /health.
+
+حالة المشروع عند إعداد الحزمة:
+------------------------------
+- Python 3.11.16 وبيئة .venv جاهزان.
+- متطلبات Python مثبتة و pip check نظيف.
+- Next.js production build نجح، وتم تثبيت الحزم من package-lock.
+- تم إصلاح response_class=None في مسار تصدير MQL5، وأصبح OpenAPI يولّد بنجاح.
+- Redis 7.4.12 اختُبر من Windows.
+- API /health و OpenAPI وRisk settings اجتازت اختبارات HTTP 200 بعد تشغيل Risk.
+- ML /health وطرق traders status تعمل، لكن النماذج المدربة لم تُحمّل بعد؛
+  Rule-Based fallback نشط.
+- إعدادات مخاطر حالية تتضمن max_daily_loss_pct=20 وmax_weekly_dd_pct=25؛
+  هذه القيم لم تُعدّل في هذه الحزمة ويجب مراجعتها قبل أي تداول حي.
+
+تنبيه:
+-------
+هذه الحزمة أداة تشغيل محلية أولية وليست اعتماداً نهائياً للنظام. تبقى بيئة
+PAPER فقط. لا تستخدم LIVE قبل مراجعة حدود المخاطر، بيانات MT5، اختبارات
+التكامل، نماذج ML، والتنفيذ وإيقاف الطوارئ.

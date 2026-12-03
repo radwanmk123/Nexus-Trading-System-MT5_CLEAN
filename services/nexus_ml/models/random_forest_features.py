@@ -16,6 +16,8 @@ from sklearn.ensemble import RandomForestClassifier
 from sklearn.inspection import permutation_importance
 from sklearn.model_selection import TimeSeriesSplit
 
+from services.nexus_ml.dataset_gate import guard  # noqa: E402 — P0: حارس إلزامي
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_PARAMS: dict[str, Any] = {
@@ -43,6 +45,7 @@ class FeatureImportanceModel:
 
     # ── Training ──────────────────────────────────────────────────────────
 
+    @guard
     def train(
         self,
         X: np.ndarray,

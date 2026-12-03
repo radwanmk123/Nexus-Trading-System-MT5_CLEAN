@@ -71,3 +71,6 @@ desktop.ini
 .idea/
 .claude/settings.local.json
 .nexus-runtime/
+
+# Redis dump
+dump.rdb

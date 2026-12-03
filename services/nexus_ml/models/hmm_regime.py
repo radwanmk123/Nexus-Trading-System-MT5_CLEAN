@@ -143,6 +143,10 @@ class HMMRegimeDetector:
 
         Returns training metadata including log-likelihood and state mapping.
         """
+        # P0: مسار HMM يقرأ OHLCV خاماً، فيفشل هنا دون تفويض البوابة.
+        from services.nexus_ml.dataset_gate import assert_training_authorized
+
+        assert_training_authorized()
         if not _HMM_AVAILABLE:
             raise RuntimeError("hmmlearn is not installed")
 

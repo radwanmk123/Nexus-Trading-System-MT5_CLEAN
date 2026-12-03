@@ -13,9 +13,15 @@ The "smart import" layer:
 4.  On graceful shutdown the registry is flushed with a final checkpoint so the
     next start resumes exactly where the previous session stopped.
 
-Candles land in DuckDB (``ohlcv`` table). For H1 the equivalent ML feature
-records are also merged into ``nexus:features:history:{symbol}`` so training
-data grows together with raw candles.
+Candles land in DuckDB (``ohlcv`` table).
+
+FIX (2026-11-22): H1 candles are NO longer merged into
+``nexus:features:history:{symbol}``. That key is the training history fed to
+ML/DL/RL and must hold a single feature schema: the live M5 features computed
+by nexus-features and appended by nexus-ml's ``_accumulate_training_history``.
+Mixing H1 ``compute_features`` records (24 features) with live M5 records
+(41 features) poisoned the schema — RL logged "feature mismatch: got 41,
+fitted on 24" and abstained.
 """
 from __future__ import annotations
 
@@ -302,24 +308,10 @@ async def run_backfill(
         )
         results[tf] = record
 
-        # ML training features follow the H1 candles automatically.
-        if tf == "H1" and new_bars:
-            feats_added = await _merge_h1_features(
-                redis_client,
-                symbol,
-                [
-                    {
-                        "timestamp": b.timestamp.isoformat(),
-                        "open": b.open,
-                        "high": b.high,
-                        "low": b.low,
-                        "close": b.close,
-                        "volume": b.volume,
-                    }
-                    for b in new_bars
-                ],
-            )
-            record["ml_features_added"] = feats_added
+        # FIX (2026-11-22): توحيد فريم التدريب — لا دمج لسموع H1 في
+        # nexus:features:history بعد اليوم. المفتاح مخطط تدريب موحّد (M5 حي)
+        # تُكمّله nexus-ml تلقائيًا عند كل شمعة M5 عبر _accumulate_training_history.
+        # الدمج القديم (24 ميزة H1) كان يفسد المخطط أمام ميزات التشغيل الحي (41).
 
         await logger.ainfo(
             "backfill.tf_done",

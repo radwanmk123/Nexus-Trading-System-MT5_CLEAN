@@ -171,8 +171,8 @@ class RiskState(BaseModel):
     # Live enforced limits — the dashboard RiskMonitor reads these so the gauges
     # reflect the real runtime config instead of hardcoded frontend fallbacks.
     # Field names match dashboard/src/hooks/useRisk.ts mapBackendRisk().
-    max_daily_loss_pct: float = 20.0
-    max_weekly_drawdown_pct: float = 25.0
+    max_daily_loss_pct: float = 2.0   # R-01: was 20.0
+    max_weekly_drawdown_pct: float = 6.0  # R-01: was 25.0
     open_positions_count: int = 0
     max_positions: int = 5
     max_correlation: float = 0.95

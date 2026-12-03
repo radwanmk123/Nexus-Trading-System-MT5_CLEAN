@@ -967,7 +967,11 @@ def main() -> None:
         manager.start_streaming()
         health_url = f"http://127.0.0.1:{selected['nexus-data']}/health"
         _log("Waiting for nexus-data (DuckDB writer) before starting peers …")
-        if not _wait_for_http_ok(health_url):
+        # 2026-12-01: cold starts on this host can take >5 min before uvicorn
+        # finishes the nexus-data lifespan and answers /health. The old 300s
+        # gate aborted the whole stack just as the service came up. Give it
+        # 600s so a slow MT5/DuckDB bootstrap does not kill the managed stack.
+        if not _wait_for_http_ok(health_url, timeout_s=600.0):
             _log_err("nexus-data did not become healthy in time — see logs above.")
             manager.shutdown()
             sys.exit(1)

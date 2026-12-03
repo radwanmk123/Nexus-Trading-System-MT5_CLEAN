@@ -425,6 +425,12 @@ async def _ohlcv_publisher() -> None:
                         )
                         continue
                     _last_published_bar_ts[guard_key] = bar_ts_iso
+                    # الشاشة التاريخية تقرأ DuckDB؛ احفظ الشمعة المغلقة أيضاً
+                    # (idempotent عبر uq_ohlcv_bar) فتظهر تحديثات اليوم فعلياً.
+                    try:
+                        await data_store.insert_ohlcv(last_bar)
+                    except Exception:
+                        await log.awarning("ohlcv.persist_failed", symbol=symbol, tf=tf)
                     await redis_client.publish_event(
                         RedisStream.OHLCV_STREAM,
                         OHLCVEvent(
@@ -677,12 +683,14 @@ async def economic_events(
     import datetime as _dt
     since = _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=hours_back)
     until = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(hours=hours_ahead)
-    rows = data_store._conn.execute(
+    # Use the locked async fetch path: direct _conn.execute() races other
+    # request threads on the shared DuckDB connection (HTTP 500 / wrong rows).
+    rows = await data_store._fetch(
         "SELECT event_id, event_name, currency, importance, time_utc, "
         "actual, forecast, previous, source FROM economic_events "
         "WHERE time_utc >= ? AND time_utc <= ? ORDER BY time_utc DESC LIMIT ?",
-        [since, until, limit],
-    ).fetchall()
+        (since, until, limit),
+    )
     cols = ["event_id", "event_name", "currency", "importance", "time_utc",
             "actual", "forecast", "previous", "source"]
     return [dict(zip(cols, r)) for r in rows]
@@ -690,10 +698,13 @@ async def economic_events(
 
 @app.get("/api/data/economic/stats")
 async def economic_stats() -> dict:
-    stats = data_store._conn.execute(
+    rows = await data_store._fetch(
         "SELECT COUNT(*) AS n, MIN(time_utc) AS first, MAX(time_utc) AS last "
         "FROM economic_events"
-    ).fetchone()
+    )
+    stats = rows[0] if rows else None
+    if stats is None:
+        return {"rows": 0, "first": "", "last": ""}
     return {"rows": int(stats[0]), "first": str(stats[1]), "last": str(stats[2])}
 
 

@@ -58,7 +58,7 @@ def write_state(status: str, **extra: Any) -> None:
         "trading_mode": "paper",
         **extra,
     }
-    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp = STATE_FILE.with_suffix(f".tmp.{os.getpid()}")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     tmp.replace(STATE_FILE)
 

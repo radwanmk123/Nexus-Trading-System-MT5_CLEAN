@@ -46,6 +46,10 @@ def load_real_ohlcv(timeframes=("M5", "M15", "H1"), min_rows=500) -> np.ndarray:
 
 
 def main() -> None:
+    # P0: يقرأ OHLCV خاماً بلا معرّف Dataset — مُعطَّل قبل أي fit().
+    from services.nexus_ml.dataset_gate import disabled_path
+
+    disabled_path("scripts.retrain_hmm_real")
     from services.nexus_ml.models.hmm_regime import HMMRegimeDetector
 
     ohlcv = load_real_ohlcv()

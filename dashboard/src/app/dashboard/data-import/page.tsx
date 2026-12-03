@@ -43,6 +43,12 @@ interface Progress {
   db_total_rows?: number;
 }
 
+function ClientUtcNow() {
+  const [v, setV] = useState('');
+  useEffect(() => { setV(new Date().toISOString().slice(0, 16).replace('T', ' ')); }, []);
+  return <span>{v ? `${v} UTC` : '— UTC'}</span>;
+}
+
 export default function DataImportPage() {
   const [symbol, setSymbol] = useState('XAUUSD');
   const [selectedTfs, setSelectedTfs] = useState<string[]>(['M5', 'M15', 'H1', 'H4', 'D1']);
@@ -161,7 +167,7 @@ export default function DataImportPage() {
           <div>
             <label className="block text-xs font-semibold text-text-muted mb-1.5">الشريط الزمني حتى اليوم</label>
             <div className="rounded-lg bg-bg-primary border border-border-primary px-3 py-2 text-sm text-neon-green flex items-center gap-2">
-              <Clock className="h-4 w-4" /> {new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC
+              <Clock className="h-4 w-4" /> <ClientUtcNow />
             </div>
           </div>
         </div>

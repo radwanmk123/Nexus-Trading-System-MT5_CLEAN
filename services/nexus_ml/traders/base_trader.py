@@ -7,6 +7,7 @@ and dashboard consume.
 """
 from __future__ import annotations
 
+import functools
 import logging
 import time
 from abc import ABC, abstractmethod
@@ -200,6 +201,27 @@ def compute_sl_tp_features(
 
 class BaseModelTrader(ABC):
     """Abstract interface for ML/DL/RL trading models."""
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        """P0: كل متدرب يرث من هنا يُلتفّ حول دالة train الخاصة به.
+
+        هذا هو أصغر موضع يغلق مسارات ML/DL/RL دفعة واحدة: لا يمكن لأي
+        مستدعٍ (API، سكربت، أو سكربت تشخيصي) تجاوز فحص البوابة.
+        """
+        super().__init_subclass__(**kwargs)
+        original = cls.__dict__.get("train")
+        if original is None or getattr(original, "__p0_guarded__", False):
+            return
+
+        @functools.wraps(original)
+        def _guarded_train(self, *args: Any, **train_kwargs: Any) -> dict[str, float]:
+            from services.nexus_ml.dataset_gate import assert_training_authorized
+
+            assert_training_authorized()
+            return original(self, *args, **train_kwargs)
+
+        _guarded_train.__p0_guarded__ = True  # type: ignore[attr-defined]
+        cls.train = _guarded_train
 
     def __init__(
         self,

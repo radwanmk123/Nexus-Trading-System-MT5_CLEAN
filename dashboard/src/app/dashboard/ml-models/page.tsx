@@ -16,6 +16,7 @@ import {
   Play,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { APPROVED_DATASET_ID, APPROVED_SYMBOL, APPROVED_TIMEFRAME } from '@/lib/training-dataset';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:9000';
 
@@ -213,13 +214,29 @@ export default function MLModelsPage() {
 
   const handleTrain = async () => {
     setTraining(true);
+    setError('');
     try {
-      await fetch(`${API}/api/ml/traders/train`, {
+      const res = await fetch(`${API}/api/ml/traders/train`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model_types: ['ml'] }),
+        body: JSON.stringify({
+          model_types: ['ml'],
+          symbols: [APPROVED_SYMBOL],
+          timeframes: [APPROVED_TIMEFRAME],
+          dataset_id: APPROVED_DATASET_ID,
+        }),
       });
-    } catch {}
+      if (!res.ok) {
+        let detail = `HTTP ${res.status}`;
+        try {
+          const body = await res.json();
+          if (body?.detail) detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
+        } catch {/* no body */}
+        setError(`Training request rejected: ${detail}`);
+      }
+    } catch (err) {
+      setError(`Training request failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
     setTimeout(() => {
       setTraining(false);
       fetchStatus();
@@ -395,7 +412,7 @@ export default function MLModelsPage() {
                   </>
                 ))}
                 <div className="col-span-3 md:col-span-6 text-[10px] text-text-muted" dir="auto">
-                  النتيجة من walk-forward خارج العينة على XAUUSD M5 بحاجز الترند (P9) — الحكم الاقتصادي الوحيد المعتمد (PF&gt;1.15 بعد التكاليف). {bt.result.generated_at ? `· آخر تشغيل: ${String(bt.result.generated_at).slice(0, 16).replace('T', ' ')}` : ''}
+                  النتيجة من walk-forward خارج العينة على XAUUSD M5 بحاجز الترند (P9) — الحكم الاقتصادي الوحيد المعتمد (PF&gt;1.40 بعد التكاليف، مطابق لعقد الاستراتيجيات). {bt.result.generated_at ? `· آخر تشغيل: ${String(bt.result.generated_at).slice(0, 16).replace('T', ' ')}` : ''}
                 </div>
               </div>
             ) : (

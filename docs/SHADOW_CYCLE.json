@@ -19,7 +19,7 @@
    "buys": 0,
    "sells": 14829
   },
-  "beats_majority": true
+  "beats_majority": false
  },
  "verdict": {
   "dataset_id": "ds_34e6e9459d66ba296b5e5199",

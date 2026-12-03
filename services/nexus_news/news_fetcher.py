@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
 import time
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -158,7 +161,7 @@ class NewsFetcher:
             items.append(
                 NewsItem(
                     headline=headline,
-                    source=article.get("source", {}).get("name", "NewsAPI"),
+                    source="NewsAPI",
                     timestamp=ts,
                     affected_currencies=_map_currencies(headline),
                 )
@@ -212,7 +215,7 @@ class NewsFetcher:
             items.append(
                 NewsItem(
                     headline=headline,
-                    source=article.get("source", {}).get("name", "GNews"),
+                    source="GNews",
                     timestamp=ts,
                     affected_currencies=_map_currencies(headline),
                 )
@@ -282,7 +285,7 @@ class NewsFetcher:
             items.append(
                 NewsItem(
                     headline=headline,
-                    source=article.get("source_id") or "NewsData",
+                    source="NewsData",
                     timestamp=ts,
                     sentiment=_map_sentiment(article.get("sentiment")),
                     affected_currencies=_map_currencies(
@@ -294,12 +297,60 @@ class NewsFetcher:
         log.debug("newsdata_fetched", query=query, count=len(items))
         return items
 
+    # ── Kitco RSS (free, no API key) ─────────────────────────────────────────
+
+    async def fetch_kitco_rss(self, limit: int = 20) -> list[NewsItem]:
+        """Fetch latest headlines from Kitco RSS feed (no API key required)."""
+        client = await self._get_client()
+        url = os.getenv("KITCO_RSS_URL", "http://news.kitco.com/rss/?paged=1")
+        try:
+            resp = await client.get(url, headers={"User-Agent": "Nexus/1.0"})
+            resp.raise_for_status()
+            root = ET.fromstring(resp.text)
+        except Exception as exc:
+            log.warning("kitco_rss_error", error=str(exc))
+            return []
+
+        items: list[NewsItem] = []
+        for item in root.findall(".//item"):
+            title = (item.findtext("title") or "").strip()
+            if not title:
+                continue
+            pub = (item.findtext("pubDate") or "").strip()
+            ts = datetime.now(timezone.utc)
+            if pub:
+                try:
+                    dt = parsedate_to_datetime(pub)
+                    ts = dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+                except Exception:
+                    try:
+                        ts = datetime.fromisoformat(pub.replace("Z", "+00:00"))
+                    except Exception:
+                        pass
+            link = (item.findtext("link") or "").strip()
+            items.append(
+                NewsItem(
+                    headline=title[:500],
+                    source="Kitco RSS",
+                    timestamp=ts,
+                    affected_currencies=_map_currencies(f"{title} {link}"),
+                )
+            )
+            if len(items) >= limit:
+                break
+
+        log.debug("kitco_rss_fetched", count=len(items))
+        return items
+
     # ── Aggregator ───────────────────────────────────────────────────────────
 
     async def fetch_all(self, symbols: list[str]) -> list[NewsItem]:
         """Fetch from all sources for the given symbols, deduplicate, and return."""
         queries = _symbols_to_queries(symbols)
         tasks: list[asyncio.Task[list[NewsItem]]] = []
+
+        # Free RSS source (no API key) — fetched once per poll.
+        tasks.append(asyncio.create_task(self.fetch_kitco_rss(20)))
 
         for q in queries:
             tasks.append(asyncio.create_task(self.fetch_newsapi(q)))
@@ -396,6 +447,11 @@ def _symbols_to_queries(symbols: list[str]) -> list[str]:
 
 def _parse_iso(raw: str) -> datetime:
     try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        # 2026-12-01: RSS/JSON sources sometimes omit the offset. A naive
+        # datetime mixed with aware ones crashed the poll loop's sort
+        # ("can't compare offset-naive and offset-aware datetimes") and left
+        # nexus:news:latest empty even though headlines were fetched.
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
     except (ValueError, TypeError):
         return datetime.now(timezone.utc)

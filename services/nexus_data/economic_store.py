@@ -20,7 +20,7 @@ _IMPORTANCE_MAP = {"HIGH": "high", "MODERATE": "medium", "LOW": "low"}
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS economic_events (
-    event_id     VARCHAR PRIMARY KEY,
+    event_id     VARCHAR NOT NULL,
     event_name   VARCHAR NOT NULL,
     country      VARCHAR,
     currency     VARCHAR,
@@ -36,7 +36,8 @@ CREATE TABLE IF NOT EXISTS economic_events (
     previous_raw VARCHAR,
     change_id    VARCHAR,
     fetched_at_utc TIMESTAMP,
-    source       VARCHAR
+    source       VARCHAR,
+    PRIMARY KEY (event_id, time_utc)
 )
 """
 
@@ -100,6 +101,20 @@ def _ts(raw: str | None):
 
 def ensure_schema(conn) -> None:
     global _DDL_READY
+    # FIX (2026-11-22): المفتاح القديم PRIMARY KEY(event_id) يعامل سلسلة
+    # الأحداث (EIA أسبوعية = id واحد) كصفٍّ واحد — event_id يعرّف نوع الحدث
+    # وليس حدوثه. الهوية الصحيحة (event_id, time_utc). هجرة تلقائية.
+    if not _DDL_READY:
+        try:
+            pk = conn.execute(
+                "SELECT constraint_column_names FROM duckdb_constraints() "
+                "WHERE table_name='economic_events' AND constraint_type='PRIMARY KEY'"
+            ).fetchall()
+            if pk and list(pk[0][0] or []) != ["event_id", "time_utc"]:
+                conn.execute("DROP TABLE IF EXISTS economic_events")
+                print("[economic_store] migrated: dropped old PK(event_id) table — sync will repopulate from CSV")
+        except Exception:
+            pass
     conn.execute(_SCHEMA)
     _DDL_READY = True
 
@@ -149,10 +164,15 @@ def load_csv_rows(path: Path) -> list[tuple]:
     return out
 
 
-def upsert_rows(conn, rows: list[tuple]) -> int:
-    """إدراج/تحديث جماعي عبر جدول مرحلي — ON CONFLICT على event_id."""
+def upsert_rows(conn, rows: list[tuple]) -> dict:
+    """إدراج/تحديث جماعي عبر جدول مرحلي — ON CONFLICT على event_id.
+
+    FIX (2026-11-22): الـCSV تراكمي (نفس event_id يتكرر عشرات المرات) —
+    نُزيل التكرار داخل الدفعة (الأحدث fetched_at) قبل الإدراج، ونُرجع
+    إحصاءات تشخيصية (new_ids) لأن الـtable كان ثابتًا بلا شرح.
+    """
     if not rows:
-        return 0
+        return {"upserted": 0, "stage_rows": 0, "new_ids": 0}
     ensure_schema(conn)
     stage = "stage_economic_events"
     conn.execute(f"CREATE OR REPLACE TEMP TABLE {stage} AS SELECT * FROM economic_events LIMIT 0")
@@ -161,8 +181,22 @@ def upsert_rows(conn, rows: list[tuple]) -> int:
         rows,
     )
     conn.execute(f"""
-        INSERT INTO economic_events SELECT * FROM {stage}
-        ON CONFLICT (event_id) DO UPDATE SET
+        CREATE OR REPLACE TEMP TABLE {stage}_dedup AS
+        SELECT * FROM {stage}
+        QUALIFY row_number() OVER (
+            PARTITION BY event_id, time_utc
+            ORDER BY fetched_at_utc DESC NULLS LAST, change_id DESC
+        ) = 1
+    """)
+    new_ids = conn.execute(f"""
+        SELECT COUNT(*) FROM {stage}_dedup s
+        WHERE NOT EXISTS (
+            SELECT 1 FROM economic_events e WHERE e.event_id = s.event_id
+        )
+    """).fetchone()[0]
+    conn.execute(f"""
+        INSERT INTO economic_events SELECT * FROM {stage}_dedup
+        ON CONFLICT (event_id, time_utc) DO UPDATE SET
             actual = excluded.actual,
             forecast = excluded.forecast,
             previous = excluded.previous,
@@ -170,16 +204,17 @@ def upsert_rows(conn, rows: list[tuple]) -> int:
             fetched_at_utc = excluded.fetched_at_utc
     """)
     conn.execute(f"DROP TABLE IF EXISTS {stage}")
-    return len(rows)
+    conn.execute(f"DROP TABLE IF EXISTS {stage}_dedup")
+    return {"upserted": len(rows), "stage_rows": len(rows), "new_ids": int(new_ids)}
 
 
 def sync_from_csv(conn, *, path: Path | None = None) -> dict:
     """مزامنة كاملة من ملف MT5 → economic_events. تُستدعى دورياً من nexus-data."""
     path = path or csv_path()
     rows = load_csv_rows(path)
-    inserted = upsert_rows(conn, rows)
+    stats = upsert_rows(conn, rows)
     total = conn.execute("SELECT COUNT(*) FROM economic_events").fetchone()[0]
     last = conn.execute("SELECT MAX(time_utc) FROM economic_events").fetchone()[0]
-    return {"csv_rows": len(rows), "upserted": inserted, "table_rows": int(total),
+    return {"csv_rows": len(rows), **stats, "table_rows": int(total),
             "last_event_utc": str(last) if last else None,
             "synced_at": datetime.now(timezone.utc).isoformat()}

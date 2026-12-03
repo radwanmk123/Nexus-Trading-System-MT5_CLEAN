@@ -40,6 +40,9 @@ interface TradeRow {
   symbol?: string;
   side?: string;
   size?: number;
+  volume?: number;
+  deal_ticket?: number;
+  position_id?: number;
   entry_price?: number;
   exit_price?: number;
   pnl_usd?: number;
@@ -308,7 +311,9 @@ export default function HistoryPage() {
                         </span>
                       </td>
                       <td className="px-2 py-1.5 text-[9px] font-mono text-text-secondary tabular-nums">
-                        {trade.size ?? '—'}
+                        {trade.volume != null && trade.volume > 0
+                          ? trade.volume
+                          : (trade.size ?? '—')}
                       </td>
                       <td className="px-2 py-1.5 text-[9px] font-mono text-text-secondary tabular-nums">
                         {trade.entry_price?.toFixed(2) ?? '—'}

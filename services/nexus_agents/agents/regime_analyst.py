@@ -112,6 +112,17 @@ class RegimeAnalystAgent(BaseAgent):
                 )
                 effective_regime = hmm_mapped
 
+        # HMM override must also refresh range/breakout metadata and the
+        # approach; otherwise RANGING inherits stale TREND_FOLLOW + empty range_info.
+        if effective_regime != regime["regime"]:
+            regime_for_approach = {**regime, "regime": effective_regime}
+            range_info = (self._detect_range_boundaries(features)
+                          if effective_regime == "RANGING" else {})
+            breakout_signals = (self._detect_breakout_signals(features)
+                                if effective_regime != "TRENDING" else {})
+        else:
+            regime_for_approach = regime
+
         regime_analysis: dict[str, Any] = {
             "regime": effective_regime,
             "regime_strength": regime["strength"],
@@ -123,7 +134,9 @@ class RegimeAnalystAgent(BaseAgent):
             "range_info": range_info,
             "breakout_signals": breakout_signals,
             "sr_levels": sr_levels,
-            "suggested_approach": self._suggest_approach(regime, range_info, breakout_signals),
+            "suggested_approach": self._suggest_approach(
+                regime_for_approach, range_info, breakout_signals
+            ),
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "rule_based_regime": regime["regime"],
             **hmm_result,

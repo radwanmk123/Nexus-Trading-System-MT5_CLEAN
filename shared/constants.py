@@ -196,9 +196,9 @@ CACHE_HEALTH_PREFIX   = f"{REDIS_KEY_PREFIX}health:"
 # ── Default Risk Parameters ──────────────────────────────────────────────────
 
 DEFAULT_RISK_PARAMS: dict[str, float | int] = {
-    "max_risk_per_trade_pct":   2.0,
-    "max_daily_loss_pct":       5.0,
-    "max_weekly_drawdown_pct":  8.0,
+    "max_risk_per_trade_pct":   0.5,  # R-01: was 2.0
+    "max_daily_loss_pct":       2.0,  # R-01: was 5.0
+    "max_weekly_drawdown_pct":  6.0,  # R-01: was 8.0
     "max_open_positions":       3,
     "max_correlation_exposure":  0.70,
     "min_rr_ratio":             1.5,

@@ -68,7 +68,9 @@ export default function GenAIBrief() {
   const [svc, setSvc] = useState<ServiceStatus>({ brief: 'unknown', blackout: false, briefLastRun: null });
   const [age, setAge] = useState<string>('');
   const [triggering, setTriggering] = useState(false);
+  const [mountedDate, setMountedDate] = useState('');
 
+  useEffect(() => { setMountedDate(new Date().toLocaleDateString('es', { weekday: 'short', day: '2-digit', month: 'short' })); }, []);
   const fetchBrief = useCallback(async () => {
     try {
       const res = await fetch(`${API}/api/intelligence/genai-brief`);
@@ -166,7 +168,7 @@ export default function GenAIBrief() {
         <div className="flex-1">
           <div className={cn('text-sm font-mono font-black tracking-widest', cfg.color)}>{cfg.label}</div>
           <div className="text-[9px] font-mono text-text-muted">
-            {new Date().toLocaleDateString('es', { weekday: 'short', day: '2-digit', month: 'short' })}
+            {mountedDate}
           </div>
         </div>
         {data?.confidence != null && (

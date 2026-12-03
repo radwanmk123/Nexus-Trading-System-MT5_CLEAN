@@ -50,7 +50,7 @@ interface GroupPerf {
 }
 
 function fmtMoney(v: number): string {
-  return `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return `${v < 0 ? '-' : ''}$${Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function EquityChart({ data }: { data: CurvePoint[] }) {
@@ -231,7 +231,7 @@ export default function AnalyticsPage() {
       )}
 
       {/* Tabs */}
-      <div className="flex items-center gap-1 bg-bg-card rounded-lg p-1 border border-border-primary w-fit">
+      <div className="flex items-center gap-1 bg-bg-card rounded-lg p-1 border border-border-primary w-fit max-w-full overflow-x-auto scrollbar-hide">
         {TABS.map((tab) => (
           <button
             key={tab.value}

@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff, Zap, Shield } from 'lucide-react';
+import { t } from '@/lib/i18n';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -27,14 +28,14 @@ export default function LoginPage() {
       );
 
       if (!res.ok) {
-        throw new Error('Invalid credentials');
+        throw new Error(t('invalidCredentials'));
       }
 
       const data = await res.json();
       localStorage.setItem('nexus-token', data.token);
       router.push('/dashboard');
     } catch {
-      setError('Authentication failed. Check your credentials.');
+      setError(t('authFailed'));
     } finally {
       setIsLoading(false);
     }
@@ -56,7 +57,7 @@ export default function LoginPage() {
             </h1>
           </div>
           <p className="text-text-muted text-sm">
-            AI-Powered Multi-Agent Trading Terminal
+            {t('appDescription')}
           </p>
         </div>
 
@@ -65,7 +66,7 @@ export default function LoginPage() {
           <div className="flex items-center gap-2 mb-6">
             <Shield className="h-5 w-5 text-neon-purple" />
             <h2 className="text-lg font-semibold text-text-primary">
-              Secure Access
+              {t('secureAccess')}
             </h2>
           </div>
 
@@ -76,7 +77,7 @@ export default function LoginPage() {
                 htmlFor="username"
                 className="text-sm font-medium text-text-secondary"
               >
-                Username
+                {t('username')}
               </label>
               <input
                 id="username"
@@ -89,7 +90,7 @@ export default function LoginPage() {
                   }))
                 }
                 className="neon-input w-full"
-                placeholder="Enter your username"
+                placeholder={t('enterUsername')}
                 autoComplete="username"
                 required
               />
@@ -101,7 +102,7 @@ export default function LoginPage() {
                 htmlFor="password"
                 className="text-sm font-medium text-text-secondary"
               >
-                Password
+                {t('password')}
               </label>
               <div className="relative">
                 <input
@@ -115,7 +116,7 @@ export default function LoginPage() {
                     }))
                   }
                   className="neon-input w-full pr-10"
-                  placeholder="Enter your password"
+                  placeholder={t('enterPassword')}
                   autoComplete="current-password"
                   required
                 />
@@ -167,10 +168,10 @@ export default function LoginPage() {
                       d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
                     />
                   </svg>
-                  Authenticating...
+                  {t('authenticating')}
                 </span>
               ) : (
-                'Access Terminal'
+                t('accessTerminal')
               )}
             </button>
           </form>
@@ -178,14 +179,14 @@ export default function LoginPage() {
           {/* Footer */}
           <div className="mt-6 pt-4 border-t border-border-primary">
             <p className="text-xs text-text-muted text-center">
-              Protected by end-to-end encryption
+              {t('encryptionFooter')}
             </p>
           </div>
         </div>
 
         {/* Version */}
         <p className="text-center text-xs text-text-muted">
-          Nexus Trader v2.0.0 — Multi-Agent Architecture
+          {t('versionLine')}
         </p>
       </div>
     </div>

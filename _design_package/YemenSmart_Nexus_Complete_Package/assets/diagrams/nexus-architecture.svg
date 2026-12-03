@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 420" font-family="Segoe UI, Tahoma, sans-serif">
+  <rect width="980" height="420" rx="12" fill="#0f2b31"/>
+  <text x="490" y="38" text-anchor="middle" fill="#edd5a7" font-size="20" font-weight="700">Yemen Smart NEXUS — 10-Module Trading &amp; AI Architecture</text>
+  <text x="490" y="60" text-anchor="middle" fill="#9cc0b7" font-size="12">Control Center · Trading (9 Views) · 886 Strategies · 6 AI Models · Compare · History · Data Import · 11 Settings · Human Voice/Audio · L1-L4 RBAC</text>
+  <g fill="#153941" stroke="#34c5be" stroke-width="1.5">
+    <rect x="36" y="88" width="210" height="72" rx="8"/><rect x="268" y="88" width="210" height="72" rx="8"/>
+    <rect x="500" y="88" width="210" height="72" rx="8"/><rect x="732" y="88" width="210" height="72" rx="8"/>
+    <rect x="36" y="182" width="210" height="72" rx="8"/><rect x="268" y="182" width="210" height="72" rx="8"/>
+    <rect x="500" y="182" width="210" height="72" rx="8"/><rect x="732" y="182" width="210" height="72" rx="8"/>
+    <rect x="150" y="280" width="320" height="74" rx="8" stroke="#d49d5c"/><rect x="510" y="280" width="320" height="74" rx="8" stroke="#d49d5c"/>
+  </g>
+  <g fill="#f5ecd4" font-size="13" font-weight="700" text-anchor="middle">
+    <text x="141" y="118">01 · Control Center</text><text x="373" y="118">02 · Trading (9 Views)</text>
+    <text x="605" y="118">03 · Strategies Lab (886)</text><text x="837" y="118">04 · AI Models (6 Engines)</text>
+    <text x="141" y="212">05 · Model Compare</text><text x="373" y="212">06 · Trade History</text>
+    <text x="605" y="212">07 · Data Import (8 TFs)</text><text x="837" y="212">08 · Settings (11 Groups)</text>
+    <text x="310" y="312">09 · Human Voice &amp; PC Audio</text><text x="670" y="312">10 · RBAC Permissions (L1–L4)</text>
+  </g>
+  <g fill="#9cc0b7" font-size="11" text-anchor="middle">
+    <text x="141" y="140">4 Charts · Dash Customizer</text><text x="373" y="140">Chart · Risk · Agents · Console</text>
+    <text x="605" y="140">830 Inv · 55 Rej · P14 Gate</text><text x="837" y="140">XGB · DL · PPO · HMM · LSTM</text>
+    <text x="141" y="234">Sharpe Leaderboard · Overlay</text><text x="373" y="234">CSV Export · Period KPIs</text>
+    <text x="605" y="234">330,955 Candles · Auto-Sync</text><text x="837" y="234">TradeMemory · 2-Col Compact</text>
+    <text x="310" y="335">Male/Female Neural + Local Audio</text><text x="670" y="335">Live Locks + Audit + Custom Avatar</text>
+  </g>
+  <text x="490" y="392" text-anchor="middle" fill="#66d2b3" font-size="11.5">4 Built-in Themes · Full Arabic RTL &amp; English LTR · Global Smart Hover Tooltips</text>
+</svg>

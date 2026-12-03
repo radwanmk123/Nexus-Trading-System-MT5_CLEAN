@@ -390,6 +390,11 @@ class RLLifecycleAgent:
           regime, quality_score, open_time,
           bars: list[{close, atr, rsi, adx, macd_hist, spread, mtf_score}]
         """
+        # P0: يعتمد على TradeMemory لا على Dataset المعتمدة؛ يفشل عند
+        # نقطة النموذج ما لم يُمنح تفويض صريح من البوابة.
+        from services.nexus_ml.dataset_gate import assert_training_authorized
+
+        assert_training_authorized()
         if not _HAS_TORCH:
             logger.warning("rl_lifecycle: PyTorch not available, cannot train")
             return {"error": 1.0}

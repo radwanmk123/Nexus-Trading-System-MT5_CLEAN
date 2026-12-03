@@ -77,6 +77,12 @@ class WalkForwardTrainer:
         feature_names : column names for X.
         sequences  : optional (N, seq_len, n_features) for LSTM.
         """
+        # P0: نقطة العنق الثانية — أي استدعاء ل train_all_models يفشل هنا
+        # إن لم يمرّ طلبه عبر بوابة Dataset المعتمدة.
+        from services.nexus_ml.dataset_gate import assert_training_authorized
+
+        assert_training_authorized()
+
         self._fold_results.clear()
 
         # T7: قابلية الإعادة — بذرة 42 قبل كل تمرير walk-forward.
@@ -135,6 +141,14 @@ class WalkForwardTrainer:
                     fold_result.metrics["lstm"] = self._train_lstm(
                         seq_train, y_train,
                     )
+
+                # طية التحقق كانت تُحسب ثم تُهمل — قيّم النموذج على X_val فعلاً.
+                try:
+                    preds = [int(p[0]) for p in self._xgb.predict_batch(X_val)]
+                    acc = float(np.mean(np.asarray(preds) == np.asarray(y_val)))
+                    fold_result.metrics["xgboost_val"] = {"accuracy": round(acc, 4)}
+                except Exception:
+                    logger.warning("Fold %d val evaluation failed", fold_idx, exc_info=True)
 
                 if mlflow_available:
                     self._log_fold_metrics(fold_idx, fold_result.metrics)

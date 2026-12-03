@@ -194,7 +194,7 @@ export default function PLDashboard({ compact = false, className = '' }: { compa
       label: 'Total P&L',
       value:
         (metrics.total_pnl >= 0 ? '+$' : '-$') +
-        Math.abs(metrics.total_pnl).toLocaleString(undefined, { minimumFractionDigits: 2 }),
+        Math.abs(metrics.total_pnl).toLocaleString('en-US', { minimumFractionDigits: 2 }),
       color: metrics.total_pnl >= 0 ? '#00ff88' : '#ff2255',
       glow:
         '',
@@ -263,7 +263,7 @@ export default function PLDashboard({ compact = false, className = '' }: { compa
         <div className="px-3 pt-2 flex flex-wrap gap-3 text-[10px] font-mono text-text-muted border-b border-border-primary/10 pb-2">
           {accountBalance != null && (
             <span>
-              Balance: <span className="text-neon-cyan font-semibold">${accountBalance.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+              Balance: <span className="text-neon-cyan font-semibold">${accountBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span>
             </span>
           )}
           {dailyLossPct != null && (

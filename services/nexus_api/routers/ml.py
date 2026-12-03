@@ -19,10 +19,10 @@ ML_BASE = os.getenv("NEXUS_ML_URL", f"http://localhost:{os.getenv('NEXUS_ML_PORT
 
 # ── Shared proxy helper ─────────────────────────────────────────────────────
 
-async def _proxy(method: str, path: str, body: Any = None, params: dict | None = None) -> Any:
+async def _proxy(method: str, path: str, body: Any = None, params: dict | None = None, timeout: float = 30.0) -> Any:
     """Forward request to nexus-ml and return JSON."""
     url = f"{ML_BASE}{path}"
-    async with new_client(timeout=30.0) as client:
+    async with new_client(timeout=timeout) as client:
         try:
             kwargs: dict[str, Any] = {}
             if body is not None:
@@ -37,6 +37,14 @@ async def _proxy(method: str, path: str, body: Any = None, params: dict | None =
         except Exception as exc:
             logger.warning("ml.proxy_failed", path=path, error=str(exc))
             raise HTTPException(502, f"nexus-ml unreachable: {exc}")
+
+
+def _require_dataset_id(body: Any) -> str:
+    """P0: لا يُمرَّر طلب تدريب بلا dataset_id صريح إلى nexus-ml."""
+    dsid = body.get("dataset_id") if isinstance(body, dict) else None
+    if not isinstance(dsid, str) or not dsid.strip():
+        raise HTTPException(422, "dataset_id is required and must be non-empty")
+    return dsid.strip()
 
 
 # ── Legacy /api/ml endpoints ────────────────────────────────────────────────
@@ -85,7 +93,10 @@ async def traders_predict_single(model_type: str, symbol: str):
 async def traders_train(request: Request):
     """Trigger training for specified model types."""
     body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
-    return await _proxy("POST", "/api/traders/train", body=body)
+    _require_dataset_id(body)
+    # بوابة Dataset تُفحص متزامناً داخل nexus-ml وقد تستغرق ~35 ثانية؛ مهلة
+    # قصيرة كانت تُظهر 502 للزر رغم نجاح التدريب في الخدمة.
+    return await _proxy("POST", "/api/traders/train", body=body, timeout=180.0)
 
 
 @router.get("/traders/comparison")
@@ -118,8 +129,8 @@ async def traders_mode_switch(request: Request):
 
 @router.post("/traders/retrain/force")
 async def traders_retrain_force(request: Request):
-    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
-    return await _proxy("POST", "/api/traders/retrain/force", body=body)
+    """P0: مسار الإجبار مغلق محلياً قبل أي وكالة إلى nexus-ml."""
+    raise HTTPException(409, "force retrain disabled: use /api/ml/traders/train with an approved dataset_id")
 
 
 @router.get("/traders/dynamic-params/{symbol}")
@@ -150,6 +161,7 @@ async def retrain_status():
 async def train_ensemble(request: Request):
     """Trigger walk-forward ensemble training."""
     body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
+    _require_dataset_id(body)
     return await _proxy("POST", "/api/ml/train", body=body)
 
 @router.get("/traders/economic-backtest")

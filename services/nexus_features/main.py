@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import logging
 import os
 import time
@@ -177,16 +178,39 @@ async def health():
 
 @app.get("/api/features/{symbol}/{timeframe}")
 async def get_features(symbol: str, timeframe: str):
-    """Return the latest cached feature set for a symbol/timeframe pair."""
+    """Return the latest cached feature set for a symbol/timeframe pair.
+    On cache miss, compute from cached OHLCV so high-TF (H4/D1) do not 404
+    when feature TTL expires before the next bar close."""
     if timeframe not in SUPPORTED_TIMEFRAMES:
         raise HTTPException(400, f"Unsupported timeframe: {timeframe}")
 
     cache_key = f"{CACHE_FEATURE_PREFIX}{symbol}:{timeframe}"
     raw = await redis_pool.get(cache_key)
-    if raw is None:
+    if raw is not None:
+        return json.loads(raw)
+
+    # On-demand refresh from OHLCV cache (no stream publish/dedup side effects).
+    ohlcv_key = f"{CACHE_OHLCV_PREFIX}{symbol}:{timeframe}"
+    ohlcv_raw = await redis_pool.get(ohlcv_key)
+    bars = json.loads(ohlcv_raw) if ohlcv_raw else None
+    if not bars or len(bars) < 50:
+        bars = await _fetch_ohlcv_from_api(symbol, timeframe)
+    if not bars or len(bars) < 50:
         raise HTTPException(404, f"No cached features for {symbol}/{timeframe}")
 
-    return json.loads(raw)
+    last_bar = bars[-1] if isinstance(bars[-1], dict) else {}
+    bar_timestamp = str(last_bar.get("timestamp") or last_bar.get("time") or "")
+    payload = await _compute_feature_payload(
+        redis_pool, symbol, timeframe, bars, bar_id="", bar_timestamp=bar_timestamp,
+    )
+    if payload is None:
+        raise HTTPException(404, f"No cached features for {symbol}/{timeframe}")
+
+    await redis_pool.set(
+        cache_key, json.dumps(payload, default=str), ex=_feature_cache_ttl(timeframe)
+    )
+    logger.info("features.on_demand_computed %s/%s close=%.2f", symbol, timeframe, payload["features"].get("close", 0))
+    return payload
 
 
 # ── POST /api/features/calculate ─────────────────────────────────────────────
@@ -321,6 +345,247 @@ async def _fetch_ohlcv_from_api(symbol: str, timeframe: str, count: int = 300) -
     return None
 
 
+# ── T16.6-live: ميزات التقويم الاقتصادي الحية — مطابقة لبنى build_training_dataset ──
+# التاريخي يقرأ economic_events حيث importance='high' فقط (فلتر 'moderate' لا يطابق
+# قيم المتجر 'medium') لذا الحي يستخدم high فقط للتطابق. يدعم: دقائق لأقرب حدث
+# عالي مستقبلي، مفاجأة آخر حدث عالي المنجز، وعدّ أحداث الـ24 ساعة الماضية.
+
+_ECO_CACHE_KEY = "nexus:eco:events_cache"
+_ECO_CACHE_TTL = 600  # 10 دقائق
+
+
+def _parse_bar_ts(raw: str | None) -> datetime:
+    """حانة الشمعة من حدث OHLCV — الاستيراد الآمن مع الوقت الحالي كاحتياط."""
+    if raw:
+        try:
+            return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    return datetime.now(timezone.utc)
+
+
+async def _load_eco_events(r: aioredis.Redis) -> list[dict]:
+    """أحداث high من economic_events عبر nexus-data (ماضي 48س + مستقبل 14يوم) مع كاش Redis."""
+    raw = await r.get(_ECO_CACHE_KEY)
+    if raw:
+        try:
+            return json.loads(raw)
+        except Exception:
+            pass
+    import httpx
+    from shared.service_urls import data_service_url
+    url = (f"{data_service_url()}/api/data/economic/events"
+           f"?hours_back=48&hours_ahead=336&limit=1000")
+    events: list[dict] = []
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(url)
+            if resp.status_code == 200:
+                for e in resp.json():
+                    if str(e.get("importance", "")).lower() != "high":
+                        continue
+                    events.append({
+                        "time_utc": str(e.get("time_utc", "")),
+                        "actual": e.get("actual"),
+                        "forecast": e.get("forecast"),
+                    })
+    except Exception:
+        logger.warning("eco.events_fetch_failed", exc_info=True)
+        return []  # بلا كاش عند الفشل — المحاولة القادمة بعد 5 دقائق عبر دورة الشمعة
+    await r.set(_ECO_CACHE_KEY, json.dumps(events), ex=_ECO_CACHE_TTL)
+    return events
+
+
+def _parse_event_ts(s: str) -> datetime | None:
+    if not s:
+        return None
+    s = s.strip()
+    for fmt in ("%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y.%m.%d %H:%M:%S"):
+        try:
+            return datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    try:
+        return datetime.fromisoformat(s).replace(tzinfo=timezone.utc) if "+" in s or "Z" in s else None
+    except ValueError:
+        return None
+
+
+async def _compute_eco_features(r: aioredis.Redis, bar_ts: datetime) -> dict[str, float]:
+    """الثلاثية الحية — نفس دلالات الحساب التاريخي (high فقط)."""
+    out = {"eco_min_to_next_high": 999999.0, "eco_surprise_last24h": 0.0, "eco_events_24h_back": 0.0}
+    events = await _load_eco_events(r)
+    if not events:
+        return out
+    parsed: list[tuple[datetime, float | None, float | None]] = []
+    for e in events:
+        t = _parse_event_ts(e.get("time_utc", ""))
+        if t is None:
+            continue
+        a = e.get("actual"); f = e.get("forecast")
+        a = float(a) if isinstance(a, (int, float)) else None
+        f = float(f) if isinstance(f, (int, float)) else None
+        parsed.append((t, a, f))
+    if not parsed:
+        return out
+    parsed.sort(key=lambda x: x[0])
+
+    # 1) دقائق لأقرب حدث عالي مستقبلي
+    future = [t for (t, _, _) in parsed if t >= bar_ts]
+    if future:
+        out["eco_min_to_next_high"] = (future[0] - bar_ts).total_seconds() / 60.0
+
+    # 2) مفاجأة آخر حدث عالي منجز (actual وforecast رقميان) — يحمل للأمام بلا قطع 24س (مطابق للتاريخي)
+    last_surprise = 0.0
+    for (t, a, f) in parsed:
+        if t <= bar_ts and a is not None and f is not None:
+            last_surprise = a - f
+    out["eco_surprise_last24h"] = last_surprise
+
+    # 3) عدد أحداث الـ24 ساعة الماضية (bar_ts−24h, bar_ts]
+    cutoff = bar_ts.timestamp() - 24 * 3600
+    out["eco_events_24h_back"] = float(sum(1 for (t, _, _) in parsed if cutoff < t.timestamp() <= bar_ts.timestamp()))
+    return out
+
+
+_FEATURE_CACHE_TTL_SEC = {
+    "M1": 300,
+    "M5": 600,
+    "M15": 1800,
+    "M30": 3600,
+    "H1": 7200,
+    "H4": 21600,   # 6h; H4 bars close every 4h, so cache must outlive next bar
+    "D1": 172800,  # 48h; D1 closes daily
+}
+
+
+def _feature_cache_ttl(timeframe: str) -> int:
+    return _FEATURE_CACHE_TTL_SEC.get(timeframe.upper(), 3600)
+
+
+async def _compute_feature_payload(
+    r: aioredis.Redis,
+    symbol: str,
+    timeframe: str,
+    bars: list[dict],
+    bar_id: str = "",
+    bar_timestamp: str = "",
+) -> dict[str, Any] | None:
+    """Compute feature payload from OHLCV bars. Shared by stream consumer and
+    on-demand GET refresh so H4/D1 don't 404 when cache TTL expires before the
+    next bar close."""
+    if not bars or len(bars) < 50:
+        return None
+
+    try:
+        validate_ohlcv_bar(bars[-1], context=f"features_input {symbol}:{timeframe}")
+    except ValueError as _ve:
+        logger.warning("features.invalid_bar_rejected %s/%s: %s", symbol, timeframe, _ve)
+        return None
+
+    df = pd.DataFrame(bars)
+    for col in ("open", "high", "low", "close"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    if "volume" in df.columns:
+        df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0)
+
+    df.dropna(subset=["open", "high", "low", "close"], inplace=True)
+    if len(df) < 50:
+        logger.warning("features.too_few_valid_bars %s/%s rows=%d", symbol, timeframe, len(df))
+        return None
+
+    df = calculate_all(df)
+    df = tag_dataframe(df)
+
+    features = _extract_features(df)
+
+    trend = detect_trend(df)
+    features["trend_direction"] = trend.direction.value
+    features["trend_strength"] = trend.strength
+    features["trend_score"] = calculate_trend_score(df)
+
+    atr_n = calculate_atr_normalized(df)
+    regime = detect_regime(df)
+    features["atr_normalized"] = _safe_float(atr_n.iloc[-1])
+    features["vol_regime"] = str(regime.iloc[-1])
+
+    session_info = get_current_session()
+    features["session"] = session_info.name
+    features["session_overlap"] = session_info.is_overlap
+
+    features["close"] = _safe_float(df["close"].iloc[-1])
+    features["atr_14"] = _safe_float(df["atr"].iloc[-1]) if "atr" in df.columns else 0.0
+
+    # ── Tick imbalance (buy pressure ratio from recent bars) ──────────────
+    tick_imb = _compute_tick_imbalance(df, window=20)
+    features["tick_imbalance_20"] = tick_imb
+    tick_imb5 = _compute_tick_imbalance(df, window=5)
+    features["tick_imbalance_5"] = tick_imb5
+
+    # ── Tick-derived features point-in-time (عقد v3) ─────────────────────
+    try:
+        raw_tick = await r.get(f"nexus:tick:latest:{symbol}")
+        if raw_tick:
+            td = json.loads(raw_tick)
+            bid = float(td.get("bid", 0) or 0)
+            ask = float(td.get("ask", 0) or 0)
+            features["spread"] = max(0.0, ask - bid)
+            features["spread_pips"] = features["spread"] / 0.01
+            # عقد v3 يستخدم spread_real بالسعر الخام (لا بالبيبس).
+            features["spread_real"] = features["spread"]
+            n_ticks = int(await r.zcard(f"nexus:tick:{symbol}") or 0)
+            features["tick_intensity"] = math.log1p(n_ticks)
+        else:
+            features["spread"] = 0.0
+            features["spread_pips"] = 0.0
+            features["spread_real"] = 0.0
+            features["tick_intensity"] = 0.0
+    except Exception:
+        features["spread"] = 0.0
+        features["spread_pips"] = 0.0
+        features["spread_real"] = 0.0
+        features["tick_intensity"] = 0.0
+
+    # ── Cross-asset context (DXY, US10Y) for commodity/index assets ───────
+    from shared.asset_profile import get_profile as _get_profile
+    profile = _get_profile(symbol)
+    if profile.cross_asset_correlators:
+        try:
+            closes = df["close"].values[-30:] if len(df) >= 30 else df["close"].values
+            ca_feats = await compute_cross_asset_features(symbol, r, gold_closes=closes)
+            features.update(ca_feats)
+        except Exception:
+            logger.debug("cross_asset features failed for %s", symbol, exc_info=True)
+
+    # ── T16.6-live: سياق التقويم الاقتصادي (مطابق لبنى التدريب) ──────────
+    try:
+        eco_feats = await _compute_eco_features(r, _parse_bar_ts(bar_timestamp))
+        features.update(eco_feats)
+    except Exception:
+        logger.debug("eco features failed for %s", symbol, exc_info=True)
+
+    last = df.iloc[-1]
+    payload = {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "features": features,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        # T3: bar_id/bar_timestamp يمرّان مع الخصائص ليصلان لسجل التدريب.
+        "bar_id": bar_id,
+        "bar_timestamp": bar_timestamp,
+        # F-02: raw bar carried alongside features so training records get a
+        # complete OHLCV row (SL/TP/ATR targets need open/high/low/volume).
+        "ohlcv": {
+            "open": float(last["open"]),
+            "high": float(last["high"]),
+            "low": float(last["low"]),
+            "close": float(last["close"]),
+            "volume": float(last["volume"]),
+        },
+    }
+    return payload
+
+
 async def _process_ohlcv_message(r: aioredis.Redis, data: dict[str, str]) -> None:
     symbol = data.get("symbol", "")
     timeframe = data.get("timeframe", "")
@@ -358,89 +623,18 @@ async def _process_ohlcv_message(r: aioredis.Redis, data: dict[str, str]) -> Non
         logger.warning("features.insufficient_data %s/%s bars=%d", symbol, timeframe, len(bars or []))
         return
 
-    try:
-        validate_ohlcv_bar(bars[-1], context=f"features_input {symbol}:{timeframe}")
-    except ValueError as _ve:
-        logger.warning("features.invalid_bar_rejected %s/%s: %s", symbol, timeframe, _ve)
+    payload = await _compute_feature_payload(r, symbol, timeframe, bars, bar_id, bar_timestamp)
+    if payload is None:
         return
-
-    df = pd.DataFrame(bars)
-    for col in ("open", "high", "low", "close"):
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    if "volume" in df.columns:
-        df["volume"] = pd.to_numeric(df["volume"], errors="coerce").fillna(0)
-
-    df.dropna(subset=["open", "high", "low", "close"], inplace=True)
-    if len(df) < 50:
-        logger.warning("features.too_few_valid_bars %s/%s rows=%d", symbol, timeframe, len(df))
-        return
-
-    df = calculate_all(df)
-    df = tag_dataframe(df)
-
-    features = _extract_features(df)
-
-    trend = detect_trend(df)
-    features["trend_direction"] = trend.direction.value
-    features["trend_strength"] = trend.strength
-    features["trend_score"] = calculate_trend_score(df)
-
-    atr_n = calculate_atr_normalized(df)
-    regime = detect_regime(df)
-    features["atr_normalized"] = _safe_float(atr_n.iloc[-1])
-    features["vol_regime"] = str(regime.iloc[-1])
-
-    session_info = get_current_session()
-    features["session"] = session_info.name
-    features["session_overlap"] = session_info.is_overlap
-
-    features["close"] = _safe_float(df["close"].iloc[-1])
-    features["atr_14"] = _safe_float(df["atr"].iloc[-1]) if "atr" in df.columns else 0.0
-
-    # ── Tick imbalance (buy pressure ratio from recent bars) ──────────────
-    tick_imb = _compute_tick_imbalance(df, window=20)
-    features["tick_imbalance_20"] = tick_imb
-    tick_imb5 = _compute_tick_imbalance(df, window=5)
-    features["tick_imbalance_5"] = tick_imb5
-
-    # ── Cross-asset context (DXY, US10Y) for commodity/index assets ───────
-    from shared.asset_profile import get_profile as _get_profile
-    profile = _get_profile(symbol)
-    if profile.cross_asset_correlators:
-        try:
-            closes = df["close"].values[-30:] if len(df) >= 30 else df["close"].values
-            ca_feats = await compute_cross_asset_features(symbol, r, gold_closes=closes)
-            features.update(ca_feats)
-        except Exception:
-            logger.debug("cross_asset features failed for %s", symbol, exc_info=True)
 
     cache_key = f"{CACHE_FEATURE_PREFIX}{symbol}:{timeframe}"
-    last = df.iloc[-1]
-    payload = {
-        "symbol": symbol,
-        "timeframe": timeframe,
-        "features": features,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        # T3: bar_id/bar_timestamp يمرّان مع الخصائص ليصلان لسجل التدريب.
-        "bar_id": bar_id,
-        "bar_timestamp": bar_timestamp,
-        # F-02: raw bar carried alongside features so training records get a
-        # complete OHLCV row (SL/TP/ATR targets need open/high/low/volume).
-        "ohlcv": {
-            "open": float(last["open"]),
-            "high": float(last["high"]),
-            "low": float(last["low"]),
-            "close": float(last["close"]),
-            "volume": float(last["volume"]),
-        },
-    }
-    await r.set(cache_key, json.dumps(payload, default=str), ex=3600)
+    await r.set(cache_key, json.dumps(payload, default=str), ex=_feature_cache_ttl(timeframe))
 
     event = FeatureEvent(
         source=SERVICE_NAME,
         symbol=symbol,
         timeframe=timeframe,
-        features={k: v for k, v in features.items() if isinstance(v, (int, float, str))},
+        features={k: v for k, v in payload["features"].items() if isinstance(v, (int, float, str))},
         ohlcv=payload["ohlcv"],
         bar_id=bar_id,
         bar_timestamp=bar_timestamp,
@@ -453,7 +647,7 @@ async def _process_ohlcv_message(r: aioredis.Redis, data: dict[str, str]) -> Non
     logger.info(
         "features.published %s/%s close=%.2f rsi=%.1f atr=%.4f",
         symbol, timeframe,
-        features.get("close", 0), features.get("rsi", 0), features.get("atr_14", 0),
+        payload["features"].get("close", 0), payload["features"].get("rsi", 0), payload["features"].get("atr_14", 0),
     )
 
 

@@ -6,12 +6,14 @@ from __future__ import annotations
 from typing import Any
 
 import structlog
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from shared.constants import REDIS_KEY_PREFIX, ServiceName, TradingMode
 from shared.models import SystemHealth
 from shared.redis_client import RedisClient
+from shared.service_urls import data_service_url as _dsvc
 
 from ..deps import get_config, get_redis
 from ..middleware.auth import verify_pin
@@ -40,6 +42,9 @@ class SwitchModeRequest(BaseModel):
 class ModeResponse(BaseModel):
     mode: TradingMode
     auto_trade: bool
+    # D-03: set when reconcile() reports |diff| > $0.01 — honest surfacing.
+    reconcile_paused: str | None = None
+    reconcile_diff: float | None = None
 
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
@@ -106,6 +111,21 @@ async def get_mode(
 
     auto_trade = await redis.cache_get("system:auto_trade")
 
+    # D-03: reconcile failure forces AUTO=false server-side (not UI-only).
+    reconcile_paused: str | None = None
+    reconcile_diff: float | None = None
+    try:
+        raw_paused = await redis.r.get("nexus:reconcile:auto_paused")
+        if raw_paused:
+            reconcile_paused = str(raw_paused)
+            auto_trade = False
+            try:
+                reconcile_diff = float(reconcile_paused.split("=", 1)[1])
+            except Exception:
+                reconcile_diff = None
+    except Exception:
+        pass
+
     # T15.7: المتبقي قبل انسحاب وضع الجلسة تلقائياً (session:state TTL يوم)
     session_ttl = None
     try:
@@ -118,6 +138,8 @@ async def get_mode(
         "mode": mode,
         "auto_trade": bool(auto_trade) if auto_trade is not None else True,
         "session_ttl_sec": session_ttl,
+        "reconcile_paused": reconcile_paused,
+        "reconcile_diff": reconcile_diff,
     }
 
 
@@ -149,3 +171,18 @@ async def switch_mode(
 
     auto_trade = await redis.cache_get("system:auto_trade")
     return {"mode": body.mode, "auto_trade": bool(auto_trade) if auto_trade is not None else False}
+
+
+@router.get("/reconcile")
+async def reconcile_report() -> dict[str, Any]:
+    """D-03 banner source: proxy the full reconcile report from nexus-data
+    (the DuckDB owner). Falls back to an honest unavailable state.
+    """
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(f"{_dsvc()}/api/data/reconcile")
+            resp.raise_for_status()
+            return resp.json()
+    except Exception as exc:
+        logger.warning("system.reconcile_proxy_failed", error=str(exc))
+        return {"status": "unavailable", "error": str(exc)}

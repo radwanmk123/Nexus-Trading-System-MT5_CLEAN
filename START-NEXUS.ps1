@@ -247,8 +247,9 @@ if (Test-Path $stateFile) {
 }
 $arguments = '"' + $ManagerScript + '" serve'
 try {
+    # The serve() process owns manager.pid; do not write it from the launcher
+    # (two writers caused a stale PID and a manager crash).
     $manager = Start-Process -FilePath $Python -ArgumentList $arguments -WorkingDirectory $Root -WindowStyle Hidden -PassThru -RedirectStandardOutput $managerStdout -RedirectStandardError $managerStderr
-    Set-Content -Path $pidFile -Value $manager.Id -Encoding ASCII
 } catch {
     Stop-WithMessage "Could not start NEXUS manager: $($_.Exception.Message)"
 }

@@ -10,12 +10,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import time
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import redis.asyncio as aioredis
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 from pydantic import BaseModel, Field
@@ -181,7 +183,10 @@ def _get_dl_trader() -> DLTrader:
 def _get_rl_trader() -> RLTrader:
     global _rl_trader
     if _rl_trader is None:
-        _rl_trader = RLTrader(model_dir=TRADERS_DIR)
+        _rl_trader = RLTrader(
+            model_dir=TRADERS_DIR,
+            confidence_threshold=float(os.getenv("NEXUS_RL_CONFIDENCE_THRESHOLD", "0.30")),
+        )
         _rl_trader.load()
     return _rl_trader
 
@@ -227,6 +232,8 @@ class TrainRequest(BaseModel):
     symbols: list[str] = Field(default_factory=lambda: ["XAUUSD"])
     model_types: list[str] = Field(default_factory=lambda: ["ml", "dl", "rl"])
     timeframes: list[str] = Field(default_factory=lambda: ["M5"])
+    # P0: الهوية صريحة وإلزامية. لا يوجد اختيار «الأحدث» ولا env بديل.
+    dataset_id: str = Field(min_length=1)
 
 
 class TrainResponse(BaseModel):
@@ -356,7 +363,6 @@ async def traders_status():
             is_fitted=rl.is_fitted,
             performance=await _live_payload(rl, "rl", trades=trades, fetch_error=live_error),
         ),
-
         training_in_progress={
             "ml": _training_status.get("ml", False),
             "dl": _training_status.get("dl", False),
@@ -502,7 +508,32 @@ async def predict_single(model_type: str, symbol: str):
 
 @router.post("/train", response_model=TrainResponse)
 async def train_traders(req: TrainRequest, background_tasks: BackgroundTasks):
-    """Start training for specified model types."""
+    """P0: التحقق المتزامن قبل أي جدولة أو استجابة «started»."""
+    from services.nexus_ml.dataset_gate import (
+        DatasetIdentityError,
+        require_approved_dataset,
+    )
+
+    # لا نُعلن «started» لنموذج لا يعرفه المسار — كان يُرفض في الخلفية بصمت.
+    allowed = ("ml", "dl", "rl", "hmm", "lstm")
+    invalid = [t for t in req.model_types if t not in allowed]
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Unsupported model_type(s): {invalid}. Allowed: {list(allowed)}. "
+                "Sentiment has no trainable parameters (lazy FinBERT inference)."
+            ),
+        )
+
+    try:
+        # فحص كامل قبل add_task: فشل = 422 ولا يبدأ أي تدريب.
+        for sym in req.symbols:
+            for tf in req.timeframes:
+                require_approved_dataset(req.dataset_id, sym.strip().upper(), tf)
+    except DatasetIdentityError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     active = [t for t in req.model_types if not _training_status.get(t, False)]
     if not active:
         raise HTTPException(409, "All requested models are already training")
@@ -534,11 +565,20 @@ async def model_comparison():
         ("Reinforcement Learning (PPO)", await _live_payload(rl, "rl", trades=trades, fetch_error=live_error)),
     ]
 
-
     leaderboard = []
     equity_curves: dict[str, list[float]] = {}
 
     for name, perf in models:
+        # D-05: compute drawdown from the real equity curve when present,
+        # instead of displaying the stale 0.0% default forever.
+        try:
+            from shared.metrics import max_drawdown_pct
+            eq = perf.get("equity_curve") or []
+            if eq and len(eq) >= 2:
+                perf = dict(perf)
+                perf["max_drawdown"] = -max_drawdown_pct(eq) / 100.0
+        except Exception:
+            pass
         entry = {
             "name": name,
             "model_type": perf.get("model_type", "genai"),
@@ -552,8 +592,8 @@ async def model_comparison():
             "is_fitted": perf.get("is_fitted", False),
             "last_trained": perf.get("last_trained", ""),
         }
-        leaderboard.append(entry)
-        eq = perf.get("equity_curve", [])
+        leaderboard.append(_json_safe(entry))
+        eq = _json_safe(perf.get("equity_curve", []))
         if eq:
             equity_curves[name] = eq
 
@@ -566,6 +606,17 @@ async def model_comparison():
         best_model=best,
         equity_curves=equity_curves,
     )
+
+
+def _json_safe(obj: Any) -> Any:
+    """تعقيم القيم غير النهائية (NaN/Inf) — FastAPI يرفضها في JSON بـ500."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else 0.0
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    return obj
 
 
 # ── Live account metrics (real MT5 trades, not the in-sample pickle) ─────────
@@ -620,10 +671,17 @@ async def _live_payload(
     """Account metrics from real trades + clearly separated backtest cache."""
     if trades is None:
         trades, fetch_error = await _fetch_real_trades()
-    payload = compute_live_metrics(trades, model_type, error=fetch_error)
-
     cached: dict[str, Any] = {}
-    raw = getattr(trader, "_performance", None)
+    raw0 = getattr(trader, "_performance", None)
+    last_trained = ""
+    if raw0 is not None:
+        last_trained = str(getattr(raw0, "last_trained", "") or "")
+    payload = compute_live_metrics(trades, model_type, error=fetch_error, since=last_trained or None)
+    payload["attribution_window"] = f"closed_at >= {last_trained}" if last_trained else "all closed trades"
+    # Use the property (a copy) instead of the raw cached pickle: the property
+    # refreshes `is_fitted` from the live trader, so backtest_metrics no longer
+    # reports is_fitted=false for a model that is actually loaded and fitted.
+    raw = getattr(trader, "performance", None)
     if raw is not None:
         try:
             cached = raw.to_dict()
@@ -641,11 +699,11 @@ async def _live_payload(
         payload[key] = cached.get(key, default)
     payload["is_fitted"] = bool(getattr(trader, "is_fitted", False))
     payload["backtest_metrics"] = {
-        "source": "in_sample_backtest_cache",
-        "stale": True,
+        "source": "held_out_test_backtest",
+        "stale": False,
         "warning": (
-            "Training/backtest data — NOT account performance. "
-            "Do not use for live PnL reporting."
+            "Backtest on the registry's held-out test split — NOT account "
+            "performance. Do not use for live PnL reporting."
         ),
         **cached,
     }
@@ -658,7 +716,6 @@ async def model_performance(model_type: str):
     """Account performance for a model: real MT5 trades, never the training cache."""
     trader = _get_trader_by_type(model_type)
     return await _live_payload(trader, model_type)
-
 
 
 @router.get("/signals/recent/{model_type}")
@@ -766,11 +823,8 @@ async def switch_trading_mode(req: SwitchModeRequest):
 
 @router.post("/retrain/force")
 async def force_retrain():
-    """Force an immediate model retrain."""
-    if _retrain_scheduler:
-        _retrain_scheduler.force_retrain()
-        return {"status": "forced", "message": "Retrain will execute on next scheduler tick"}
-    raise HTTPException(400, "Retrain scheduler not running")
+    """P0: الإجبار معطَّل؛ التدريب يتم فقط عبر /train مع dataset_id معتمد."""
+    raise HTTPException(409, "force retrain disabled: use /api/traders/train with an approved dataset_id")
 
 
 @router.get("/dynamic-params/{symbol}")
@@ -1369,6 +1423,11 @@ async def _autonomous_cycle(
                             "side": consensus.direction,
                             "order_type": "MARKET",
                             "size": approved_size,
+                            # executor's min-R:R gate needs a real entry price;
+                            # without it every order was MIN_RR_REJECTED.
+                            "price": round(close_price, 5),
+                            "bid": round(close_price, 5),
+                            "ask": round(close_price, 5),
                             "sl": round(sl_price, 5),
                             "tp": round(tp_price, 5),
                             "comment": build_nexus_comment("automl", tag=cfg.mode.value),
@@ -1384,12 +1443,20 @@ async def _autonomous_cycle(
                         )
                         if exec_resp.status_code == 200:
                             exec_result = exec_resp.json()
-                            logger.info(
-                                "Autonomous ML EXECUTED: %s %s order_id=%s fill=%.5f",
-                                symbol, consensus.direction,
-                                exec_result.get("order_id", ""),
-                                exec_result.get("fill_price", 0),
-                            )
+                            _status = str(exec_result.get("status", ""))
+                            if _status in ("FILLED", "PARTIAL", "PLACED", "ACCEPTED"):
+                                logger.info(
+                                    "Autonomous ML EXECUTED: %s %s order_id=%s fill=%.5f",
+                                    symbol, consensus.direction,
+                                    exec_result.get("order_id", ""),
+                                    exec_result.get("fill_price", 0),
+                                )
+                            else:
+                                logger.warning(
+                                    "Autonomous ML order rejected by executor: %s %s status=%s error=%s",
+                                    symbol, consensus.direction, _status,
+                                    exec_result.get("error", ""),
+                                )
                         else:
                             logger.warning(
                                 "Autonomous ML execution failed: %d %s",
@@ -1423,6 +1490,10 @@ async def _auto_retrain_callback() -> None:
     with a tiny recent window. Only run when the clean-label training history
     has enough records (aligned with scripts/train_traders_clean.py).
     """
+    # P0: المجدول لا يملك dataset_id؛ يُغلق قبل أي قراءة Redis أو تدريب.
+    from services.nexus_ml.dataset_gate import disabled_path
+
+    disabled_path("traders_api._auto_retrain_callback")
     min_clean = int(os.getenv("NEXUS_AUTO_RETRAIN_MIN_RECORDS", "1000"))
     try:
         r = await _get_redis()
@@ -1801,195 +1872,45 @@ async def _get_latest_features(
 
 
 def _load_dataset_training_data(symbol: str, timeframe: str,
-                                dataset_id: str | None = None):
-    """T7: قراءة التدريب من جدول training_dataset (T6) — المسار الموحد.
+                                 dataset_id: str | None = None):
+    """P0: مسار البيانات الوحيد — بوابة Dataset المعتمدة.
 
-    يعيد (X, y, ohlcv, feature_names, sample_weight, timestamps) أو None.
-    T16-fix: قفل DuckDB (nexus-data كاتب) يعيد LOCKED وليس None — التدريب
-    يُؤجَّل بدل السقوط الصامت إلى Redis (4,835 عينة قديمة كانت تستبدل
-    النموذج المهيّأ على الـdataset الموحد).
+    لا Redis، لا synthetic، لا اختيار أحدث Dataset، لا نسخة لحظية عند القفل.
+    أي فشل يرفع DatasetIdentityError قبل أي استدعاء لنموذج.
     """
-    import duckdb
-    from pathlib import Path as _Path
-    db_path = os.getenv("NEXUS_DATASET_DB", str(_Path(__file__).resolve().parents[2] / "data" / "nexus.duckdb"))
-    last_err: Exception | None = None
-    # محاولات متتالية — القفل يزول عادةً بعد إعادة تشغيل الكاتب، وإن بقي نتخطى التدريب
-    for attempt in range(3):
-        try:
-            con = duckdb.connect(db_path, read_only=True)
-            tables = {r[0] for r in con.execute("SHOW TABLES").fetchall()}
-            if "training_dataset" not in tables:
-                con.close()
-                return None
-            if dataset_id:
-                row = con.execute(
-                    "SELECT dataset_id FROM training_dataset WHERE dataset_id=? LIMIT 1", [dataset_id]
-                ).fetchone()
-            else:
-                row = con.execute(
-                    """SELECT dataset_id FROM training_dataset
-                       WHERE feature_schema_hash IS NOT NULL
-                       ORDER BY created_at DESC LIMIT 1"""
-                ).fetchone()
-            if row is None:
-                con.close()
-                return None
-            ds_id = row[0]
-            df = con.execute(
-                f"""SELECT * FROM training_dataset WHERE dataset_id='{ds_id}' ORDER BY timestamp"""
-            ).df()
-            con.close()
-            if df.empty:
-                return None
-            fcols = [c for c in df.columns if c.startswith("f_")]
-            feat_names = [c[2:] for c in fcols]
-            X = df[fcols].to_numpy(dtype=np.float64)
-            y = df["y"].to_numpy(dtype=np.int64)
-            ohlcv = df[["o_open", "o_high", "o_low", "o_close", "o_volume"]].to_numpy(dtype=np.float64)
-            sw = df["sample_weight"].to_numpy(dtype=np.float64)
-            ts = df["timestamp"].astype("int64").to_numpy(dtype="datetime64[s]")
-            logger.info(
-                "training_source=dataset dataset_id=%s rows=%d", ds_id, len(X),
-            )
-            return X, y, ohlcv, feat_names, sw, ts
-        except duckdb.Error as e:
-            last_err = e
-            time.sleep(4)
-            continue
-        except Exception:
-            logger.warning("dataset training load failed — no Redis fallback for retrain", exc_info=True)
-            return None
-    logger.warning(
-        "dataset training load LOCKED after retries — retrain postponed (no Redis fallback). err=%s",
-        last_err,
-    )
-    return "LOCKED"
+    from services.nexus_ml.dataset_gate import require_approved_dataset
+
+    bundle = require_approved_dataset(dataset_id, symbol, timeframe)
+    return (bundle.X, bundle.y, bundle.ohlcv, bundle.feature_names,
+            bundle.sample_weight, bundle.timestamps)
+
+
 
 
 async def _fetch_training_data(
     symbols: list[str],
     timeframes: list[str],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str], np.ndarray] | None:
-    """Fetch historical data for training from Redis.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str], np.ndarray, np.ndarray] | None:
+    """P0: إرجاع البيانات المصرَّح بها فقط من بوابة Dataset.
 
-    T7: إذا وُجد جدول training_dataset (T6) يُقرأ منه أولاً (المسار الموحد) —
-    والاّ يسقط إلى Redis.
-
-    T5: الأوزان بأعمدة sample_weight بدل تكرار الصفوف:
-    - nexus:features:history:{symbol} — M5 bar features (weight 1.0)
-    - recency boost: آخر 500 سجل بوزن 2.0 (بدون نسخ)
-    - nexus:features:outcomes:{symbol} — نتائج صفقات حية بوزن 5.0 (بدون نسخ)
+    تُستدعى بعد فحص الهوية المتزامن في endpoint /train. لا يوجد أي مسار
+    بديل: غياب التفويض خطأ صريح وليس إشارة للسقوط إلى مصدر آخر.
     """
-    try:
-        r = await _get_redis()
+    from services.nexus_ml.dataset_gate import (
+        DatasetIdentityError,
+        get_authorized_bundle,
+    )
 
-        # T7: مسار training_dataset الموحد (يمكن فرض dataset_id عبر env).
-        wanted_ds = os.getenv("NEXUS_TRAIN_DATASET_ID", "") or None
-        ds_data = _load_dataset_training_data(
-            symbols[0] if symbols else "XAUUSD",
-            timeframes[0] if timeframes else "M5",
-            wanted_ds,
+    bundle = get_authorized_bundle()
+    if bundle is None:
+        raise DatasetIdentityError(
+            field="training_authorization", expected="approved dataset bundle",
+            actual="none",
         )
-        if ds_data == "LOCKED":
-            logger.warning(
-                "training_dataset locked by DuckDB writer — retrain SKIPPED (would train on stale Redis data)"
-            )
-            return None
-        if ds_data is not None and os.getenv("NEXUS_TRAIN_FORCE_REDIS", "0") != "1":
-            X, y, ohlcv, feature_names, sample_weight, _ts = ds_data
-            return X, y, ohlcv, feature_names, sample_weight
+    return (bundle.X, bundle.y, bundle.ohlcv, bundle.feature_names,
+            bundle.sample_weight, bundle.split)
 
-        all_features: list[list[float]] = []
-        all_labels: list[int] = []
-        all_ohlcv: list[list[float]] = []
-        all_weights: list[float] = []
-        feature_names: list[str] = []
 
-        def _parse_record(
-            raw: str,
-            feature_names_ref: list[str],
-            weight: float = 1.0,
-        ) -> tuple[list[list[float]], list[int], list[list[float]], list[float], list[str]]:
-            feats_out: list[list[float]] = []
-            labels_out: list[int] = []
-            ohlcv_out: list[list[float]] = []
-            weights_out: list[float] = []
-            try:
-                record = json.loads(raw)
-                feats = record.get("features", {})
-                label = record.get("label")
-                ohlcv_d = record.get("ohlcv", {})
-
-                if not feats or label is None:
-                    return feats_out, labels_out, ohlcv_out, weights_out, feature_names_ref
-
-                if not feature_names_ref:
-                    feature_names_ref = [k for k in feats.keys() if isinstance(feats[k], (int, float))]
-
-                row = [float(feats.get(k, 0.0)) for k in feature_names_ref]
-                o = float(ohlcv_d.get("open", feats.get("open", 0)))
-                h = float(ohlcv_d.get("high", feats.get("high", 0)))
-                lv = float(ohlcv_d.get("low", feats.get("low", 0)))
-                c = float(ohlcv_d.get("close", feats.get("close", 0)))
-                v = float(ohlcv_d.get("volume", feats.get("volume", 0)))
-                # T5: صف واحد بوزنه (لا تكرار 5× أو 2×).
-                feats_out.append(row)
-                labels_out.append(int(label))
-                ohlcv_out.append([o, h, lv, c, v])
-                weights_out.append(weight)
-            except (json.JSONDecodeError, TypeError, ValueError):
-                pass
-            return feats_out, labels_out, ohlcv_out, weights_out, feature_names_ref
-
-        for symbol in symbols:
-            # ── Historical bar features ──────────────────────────────────
-            history_key = f"nexus:features:history:{symbol}"
-            raw_list = await r.lrange(history_key, 0, -1)
-            total = len(raw_list)
-            recency_start = max(0, total - 500)
-
-            for idx, raw in enumerate(raw_list):
-                weight = 2.0 if idx >= recency_start else 1.0
-                f, lb, ov, w, feature_names = _parse_record(raw, feature_names, weight)
-                all_features.extend(f)
-                all_labels.extend(lb)
-                all_ohlcv.extend(ov)
-                all_weights.extend(w)
-
-            # ── Outcome-labelled records from live trades (weight 5.0) ───
-            try:
-                from shared.asset_specs import get_asset_spec as _gspec
-                _canonical_sym = _gspec(symbol).symbol
-            except Exception:
-                _canonical_sym = symbol.upper()
-            outcomes_key = f"nexus:features:outcomes:{_canonical_sym}"
-            outcome_list = await r.lrange(outcomes_key, 0, -1)
-            for raw in outcome_list:
-                f, lb, ov, w, feature_names = _parse_record(raw, feature_names, weight=5.0)
-                all_features.extend(f)
-                all_labels.extend(lb)
-                all_ohlcv.extend(ov)
-                all_weights.extend(w)
-
-            if outcome_list:
-                logger.info(
-                    "Training data: %d outcome records (weight=5.0) loaded for %s",
-                    len(outcome_list), symbol,
-                )
-
-        if not all_features:
-            return None
-
-        X = np.array(all_features, dtype=np.float64)
-        y = np.array(all_labels, dtype=np.int64)
-        ohlcv = np.array(all_ohlcv, dtype=np.float64)
-        sample_weight = np.array(all_weights, dtype=np.float64)
-
-        return X, y, ohlcv, feature_names, sample_weight
-
-    except Exception:
-        logger.error("Failed to fetch training data", exc_info=True)
-        return None
 
 
 async def _run_training(
@@ -1999,29 +1920,43 @@ async def _run_training(
 ) -> None:
     """Background task: train selected model types."""
     try:
-        data = await _fetch_training_data(symbols, timeframes)
-        if data is None:
-            allow_synthetic = os.getenv("NEXUS_ALLOW_SYNTHETIC_TRAINING", "0").lower() in ("1", "true")
-            if allow_synthetic:
-                logger.warning("No MT5 training data — using synthetic (dev only)")
-                data = _generate_synthetic_data()
-            else:
-                logger.error(
-                    "No real MT5 training data for traders — train skipped. "
-                    "Ensure nexus-data is streaming OHLCV from MetaTrader 5."
-                )
-                for mt in model_types:
-                    _training_status[mt] = False
-                return
+        # P0: لا مسار بديل. غياب التفويض يرفع خطأً قبل أي استدعاء لنموذج.
+        from services.nexus_ml.dataset_gate import DatasetIdentityError
 
-        X, y, ohlcv, feature_names, sample_weight = data
+        data = await _fetch_training_data(symbols, timeframes)
+        X, y, ohlcv, feature_names, sample_weight, split = data
+
+        # honest evaluation: train on the registered train split, backtest on
+        # the untouched test split. Previously both used every row (in-sample).
+        m_train = split == "train"
+        m_test = split == "test"
+        X_tr, y_tr, ohlcv_tr, sw_tr = X[m_train], y[m_train], ohlcv[m_train], sample_weight[m_train]
+        X_te, y_te, ohlcv_te = X[m_test], y[m_test], ohlcv[m_test]
+        if len(X_tr) == 0 or len(X_te) == 0:
+            raise DatasetIdentityError(
+                field="split", expected="non-empty train and test splits",
+                actual=f"train={len(X_tr)} test={len(X_te)}",
+            )
 
         # Pass default symbol so pip_value is correctly inferred during training
         default_symbol = symbols[0] if symbols else os.getenv("STREAM_SYMBOLS", "XAUUSD").split(",")[0]
 
         for model_type in model_types:
             try:
-                logger.info("Training %s trader on %d samples...", model_type, len(X))
+                logger.info(
+                    "Training %s trader on %d train samples (test=%d, held out)...",
+                    model_type, len(X_tr), len(X_te),
+                )
+                if model_type in ("hmm", "lstm"):
+                    # نماذج مساعدة: بوابة same dataset + تقييم زمني منفصل،
+                    # تُحفظ في مخزن الاستدلال نفسه (وليس traders/).
+                    metrics = await asyncio.to_thread(
+                        _train_aux_model_sync,
+                        model_type, X_tr, y_tr, ohlcv_tr, feature_names, default_symbol,
+                    )
+                    logger.info("Aux model %s training complete: %s", model_type, metrics)
+                    continue
+
                 trader = _get_trader_by_type(model_type)
                 if trader is None or model_type not in ("ml", "dl", "rl"):
                     continue
@@ -2032,8 +1967,8 @@ async def _run_training(
                 # therefore the ML/DL/RL/Config tabs) time out.
                 metrics = await asyncio.to_thread(
                     _train_and_backtest_sync,
-                    trader, model_type, X, y, ohlcv, feature_names, default_symbol,
-                    sample_weight,
+                    trader, model_type, X_tr, y_tr, ohlcv_tr, feature_names,
+                    default_symbol, sw_tr, X_te, y_te, ohlcv_te,
                 )
                 logger.info("Trader %s training complete: %s", model_type, metrics)
 
@@ -2046,6 +1981,72 @@ async def _run_training(
         logger.error("Training pipeline failed", exc_info=True)
         for mt in model_types:
             _training_status[mt] = False
+    finally:
+        # P0: التفويض مرتبط بهذه المهمة فقط؛ لا ينتقل لطلب تالٍ.
+        from services.nexus_ml.dataset_gate import consume_authorization
+        consume_authorization()
+
+
+def _train_aux_model_sync(
+    model_type: str,
+    X: np.ndarray,
+    y: np.ndarray,
+    ohlcv: np.ndarray,
+    feature_names: list[str],
+    symbol: str,
+) -> dict:
+    """Gated training for HMM / LSTM — trained on the train split only.
+
+    Both underlying model classes call assert_training_authorized(), so the
+    request-scoped dataset authorization is required here as well.
+    """
+    from pathlib import Path
+
+    if model_type == "hmm":
+        from services.nexus_ml.models.hmm_regime import HMMRegimeDetector
+
+        idx = {n: i for i, n in enumerate(feature_names)}
+        col = lambda name: X[:, idx[name]] if name in idx else np.zeros(len(X))
+        close = ohlcv[:, 3].astype(float)
+        volume = ohlcv[:, 4].astype(float)
+        ret = np.zeros(len(X)); ret[1:] = np.diff(close) / np.maximum(close[:-1], 1e-9)
+        vol_roll = pd.Series(ret).rolling(20, min_periods=1).std().fillna(0).to_numpy()
+        vol_ratio = vol_roll / np.maximum(np.mean(vol_roll) if len(vol_roll) else 1.0, 1e-9)
+        vol_mean = pd.Series(volume).rolling(20, min_periods=1).mean().fillna(1).to_numpy()
+        feats = {
+            "returns": ret,
+            "volatility_ratio": vol_ratio,
+            "volume_ratio": volume / np.maximum(vol_mean, 1e-9),
+            "rsi_norm": col("rsi") / 100.0,
+            "adx_norm": col("adx") / 100.0,
+        }
+        det = HMMRegimeDetector()
+        meta = det.fit(ohlcv, features=feats)
+        path = Path(MODEL_DIR) / "hmm_regime.pkl"
+        det.save(path)
+        return {"model": "hmm", "path": str(path), **{
+            k: float(v) for k, v in meta.items() if isinstance(v, (int, float))
+        }}
+
+    if model_type == "lstm":
+        from services.nexus_ml.models.lstm_sequence import LSTMSequenceModel
+
+        seq_len = 20
+        # الحد الأقصى يمنع نفاد الذاكرة/ساعات التدريب على 70k نافذة × 80 عصراً.
+        max_rows = int(os.getenv("NEXUS_LSTM_MAX_TRAIN_ROWS", "20000"))
+        X_use, y_use = X[-max_rows:], y[-max_rows:]
+        if len(X_use) <= seq_len:
+            raise ValueError(f"Need more than {seq_len} rows for LSTM, got {len(X_use)}")
+        windows = np.lib.stride_tricks.sliding_window_view(X_use, seq_len, axis=0)
+        seq = np.ascontiguousarray(windows.transpose(0, 2, 1), dtype=np.float32)
+        y_seq = y_use[seq_len - 1:]
+        model = LSTMSequenceModel({"seq_len": seq_len, "epochs": 8, "patience": 3})
+        metrics = model.train(seq, y_seq, val_split=0.15)
+        path = Path(MODEL_DIR) / symbol.upper() / "lstm_sequence.pt"
+        model.save(path, mlflow_run=False)
+        return {"model": "lstm", "path": str(path), "samples": len(seq), **metrics}
+
+    raise ValueError(f"No aux trainer for {model_type}")
 
 
 def _train_and_backtest_sync(
@@ -2057,6 +2058,9 @@ def _train_and_backtest_sync(
     feature_names: list[str],
     default_symbol: str,
     sample_weight: np.ndarray | None = None,
+    X_eval: np.ndarray | None = None,
+    y_eval: np.ndarray | None = None,
+    ohlcv_eval: np.ndarray | None = None,
 ) -> dict:
     """Synchronous train + save + backtest for one trader.
 
@@ -2081,14 +2085,28 @@ def _train_and_backtest_sync(
     if model_type == "ml":
         metrics = trader.train(X, y, ohlcv=ohlcv, feature_names=feature_names, sample_weight=sample_weight, symbol=default_symbol)
     elif model_type == "dl":
-        metrics = trader.train(X, y, ohlcv=ohlcv, feature_names=feature_names, sample_weight=sample_weight, epochs=30, symbol=default_symbol)
+        # FIX (2026-11-22): 30 epochs على 99k عينة CPU يستغرق ساعات — 15 كافية
+        # مع CosineAnnealingLR.
+        metrics = trader.train(X, y, ohlcv=ohlcv, feature_names=feature_names, sample_weight=sample_weight, epochs=15, symbol=default_symbol)
     elif model_type == "rl":
         metrics = trader.train(X, y, ohlcv=ohlcv, feature_names=feature_names, sample_weight=sample_weight, n_epochs=15, symbol=default_symbol)
     else:
         return {}
 
     trader.save()
-    _run_backtest_for_trader(trader, X, y, ohlcv, feature_names)
+    # Evaluation must use the held-out test split, not the training rows.
+    _run_backtest_for_trader(
+        trader,
+        X_eval if X_eval is not None else X,
+        y_eval if y_eval is not None else y,
+        ohlcv_eval if ohlcv_eval is not None else ohlcv,
+        feature_names,
+        default_symbol,
+    )
+    # FIX (2026-11-22): الباكتيست يحدّث trader._performance في الذاكرة فقط.
+    # الحفظ قبل الباكتيست كان يعني ضياع المقاييس عند إعادة التشغيل
+    # (أصفار تبويب Models) — نحفظ مرة ثانية بعد اكتمال الباكتيست.
+    trader.save()
     return metrics
 
 
@@ -2098,6 +2116,7 @@ def _run_backtest_for_trader(
     y: np.ndarray,
     ohlcv: np.ndarray,
     feature_names: list[str],
+    default_symbol: str = "XAUUSD",
 ) -> None:
     """Run SL/TP backtest and update trader performance."""
     try:
@@ -2127,8 +2146,19 @@ def _run_backtest_for_trader(
             trailing_trigger_rr=cfg.bt_trailing_trigger_rr,
             trailing_offset_pips=cfg.bt_trailing_offset_pips,
             bars_per_year=bars_per_year,
+            # FIX (2026-11-22): pip_value الافتراضي 0.0001 (فوركس) — للذهب
+            # 0.1؛ بدونه يصبح SL ميكي للـ/dollar وتُضرب كل صفقة فوراً
+            # (9,161 صفقة كلها خاسرة WR=0.00).
+            pip_value=get_pip_value(default_symbol),
         )
         result = bt.backtest(signals, sl_arr, tp_arr, ohlcv)
+        if result.total_trades == 0:
+            n_flat = int(np.count_nonzero(signals == 0))
+            logger.warning(
+                "Backtest produced 0 trades for %s: %d/%d bars were NO_TRADE "
+                "(policy abstained) — reported zeros are NOT an evaluation",
+                trader.model_name, n_flat, n,
+            )
 
         perf = trader._performance
         perf.total_trades = result.total_trades
@@ -2153,41 +2183,7 @@ def _run_backtest_for_trader(
         logger.error("Backtest failed for %s", trader.model_name, exc_info=True)
 
 
-def _generate_synthetic_data(
-    n: int = 5000,
-    n_features: int = 30,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    """Generate synthetic trading data for testing when no real data is available."""
-    rng = np.random.default_rng(42)
-
-    feature_names = [
-        "rsi", "macd", "macd_signal", "macd_histogram",
-        "ema_9", "ema_20", "ema_50", "ema_200",
-        "bb_upper", "bb_middle", "bb_lower",
-        "atr", "adx", "di_plus", "di_minus",
-        "stoch_k", "stoch_d", "cci", "mfi", "obv",
-        "volume_sma", "close", "open", "high", "low",
-        "returns_1", "returns_5", "volatility_10",
-        "momentum_10", "roc_10",
-    ][:n_features]
-
-    X = rng.standard_normal((n, n_features)).astype(np.float64)
-
-    # Synthetic price series
-    price = 2000.0 + np.cumsum(rng.standard_normal(n) * 0.5)
-    ohlcv = np.column_stack([
-        price - rng.uniform(0, 1, n),   # open
-        price + rng.uniform(0, 2, n),   # high
-        price - rng.uniform(0, 2, n),   # low
-        price,                           # close
-        rng.uniform(100, 1000, n),      # volume
-    ])
-
-    # Labels: 1 if next close > current close
-    y = np.zeros(n, dtype=np.int64)
-    y[:-1] = (price[1:] > price[:-1]).astype(np.int64)
-
-    return X, y, ohlcv, feature_names, np.ones(n, dtype=np.float64)
+# P0: _generate_synthetic_data حُذف بالكامل — لا يوجد مسار synthetic في nexus-ml.
 
 
 # ── RL Lifecycle Manager ─────────────────────────────────────────────────────
@@ -2264,6 +2260,10 @@ async def _build_lifecycle_episodes_from_memory() -> list[dict]:
 
 async def _retrain_lifecycle_if_enough_data() -> None:
     """Retrain lifecycle model when enough TradeMemory records are available."""
+    # P0: بيانات TradeMemory ليست Dataset معتمدة — يُرفض قبل أي نموذج.
+    from services.nexus_ml.dataset_gate import disabled_path
+
+    disabled_path("traders_api._retrain_lifecycle_if_enough_data")
     try:
         mem = get_trade_memory()
         if len(mem._trades) < 10:
@@ -2273,7 +2273,7 @@ async def _retrain_lifecycle_if_enough_data() -> None:
         if not episodes:
             return
         agent = _get_lifecycle_agent()
-        metrics = agent.train(episodes, n_epochs=15, steps_per_epoch=512)
+        metrics = agent.train(episodes, n_epochs=int(os.getenv('NEXUS_RL_EPOCHS', '40')), steps_per_epoch=512)
         agent.save()
         logger.info("lifecycle retrained on %d episodes: %s", len(episodes), metrics)
     except Exception:
@@ -2282,8 +2282,10 @@ async def _retrain_lifecycle_if_enough_data() -> None:
 
 async def _lifecycle_monitor() -> None:
     """Background task: evaluates all open Nexus positions every 30s."""
+    from datetime import datetime, timezone
+
     import httpx
-    executor_url = os.getenv("NEXUS_EXECUTOR_URL", "http://localhost:8007")
+    executor_url = os.getenv("NEXUS_EXECUTOR_URL", "http://127.0.0.1:9007")
     while True:
         try:
             await asyncio.sleep(30)
@@ -2319,10 +2321,12 @@ async def _lifecycle_monitor() -> None:
                     current_p = float(pos.get("current_price") or pos.get("price") or entry_p)
                     sl_p = float(pos.get("sl") or pos.get("stop_loss") or 0.0)
                     tp_p = float(pos.get("tp") or pos.get("take_profit") or 0.0)
-                    lot = float(pos.get("volume") or pos.get("lot_size") or 0.01)
+                    lot = float(pos.get("volume") or pos.get("lot_size") or pos.get("size") or 0.01)
 
                     # Estimate bars_held from open_time
-                    open_time_str = str(pos.get("open_time") or pos.get("time") or "")
+                    open_time_str = str(
+                        pos.get("open_time") or pos.get("time") or pos.get("opened_at") or ""
+                    )
                     bars_held = 1
                     if open_time_str:
                         try:
@@ -2399,7 +2403,7 @@ async def _lifecycle_monitor() -> None:
                         ex=120,
                     )
                 except Exception:
-                    logger.debug("lifecycle: error evaluating position %s", pos, exc_info=True)
+                    logger.warning("lifecycle: error evaluating position %s", pos, exc_info=True)
 
             # Write all actions as one Redis key for the dashboard
             await r.set(_LIFECYCLE_ALL_KEY, json.dumps(all_actions), ex=120)
@@ -2463,6 +2467,10 @@ async def _retrain_hmm_on_real_data() -> bool:
 
     Returns True if training succeeded.
     """
+    # P0: Redis OHLCV ليس Dataset معتمدة — يُرفض قبل أي fit().
+    from services.nexus_ml.dataset_gate import disabled_path
+
+    disabled_path("traders_api._retrain_hmm_on_real_data")
     try:
         from .models.hmm_regime import HMMRegimeDetector
         r = await _get_redis()
@@ -2788,33 +2796,10 @@ async def _compute_signal_quality(
 
 
 def _bootstrap_hmm_regime() -> None:
-    """Train and persist an HMM regime detector on synthetic data if needed.
+    """P0: bootstrap synthetic ملغى تماماً؛ لا يُنشأ نموذج من بيانات غير معتمدة."""
+    from services.nexus_ml.dataset_gate import disabled_path
 
-    Runs synchronously on startup (fast — sub-second on synthetic data).
-    """
-    hmm_path = Path(MODEL_DIR) / "hmm_regime.pkl"
-    if hmm_path.exists():
-        logger.info("HMM regime model already exists at %s — skipping bootstrap", hmm_path)
-        return
-
-    try:
-        from .models.hmm_regime import HMMRegimeDetector
-    except ImportError:
-        logger.info("hmmlearn not available — skipping HMM bootstrap")
-        return
-
-    if not HMMRegimeDetector.is_available():
-        logger.info("hmmlearn not installed — skipping HMM bootstrap")
-        return
-
-    try:
-        _, _, ohlcv, _ = _generate_synthetic_data(n=5000)
-        detector = HMMRegimeDetector()
-        metrics = detector.fit(ohlcv)
-        detector.save(hmm_path)
-        logger.info("HMM regime model bootstrapped: %s", metrics)
-    except Exception:
-        logger.warning("HMM regime bootstrap failed", exc_info=True)
+    disabled_path("traders_api._bootstrap_hmm_regime")
 
 
 # ── Startup / Shutdown Hooks ───────────────────────────────────────────────
@@ -2838,20 +2823,8 @@ async def startup_traders() -> None:
     dl = _get_dl_trader()
     rl = _get_rl_trader()
 
-    # Bootstrap training: if no models are fitted (first run), train immediately
-    # so the system can trade from the very first moment.
-    any_fitted = ml.is_fitted or dl.is_fitted or rl.is_fitted
-    if not any_fitted:
-        logger.info("No fitted models detected (first run) — running bootstrap training...")
-        symbols = os.getenv("STREAM_SYMBOLS", "XAUUSD").split(",")
-        await _run_training(["ml", "dl", "rl"], symbols, [cfg.operational_tf])
-        logger.info("Bootstrap training complete — models ready for immediate trading")
-
-    # Bootstrap HMM regime detector if no saved model exists
-    _bootstrap_hmm_regime()
-
-    # Try to immediately retrain HMM on real H1 data (replaces synthetic bootstrap).
-    asyncio.create_task(_retrain_hmm_on_real_data())
+    # P0: لا تدريب تلقائي عند الإقلاع. أي تدريب يحتاج dataset_id صريحاً
+    # يمرّ عبر /api/traders/train → بوابة Dataset المعتمدة.
 
     # Compute initial dynamic thresholds so dashboard sees them immediately.
     try:
@@ -2888,8 +2861,7 @@ async def startup_traders() -> None:
     # Pre-load lifecycle agent (loads from disk if available)
     _get_lifecycle_agent()
 
-    # Retrain lifecycle model if TradeMemory has enough records
-    asyncio.create_task(_retrain_lifecycle_if_enough_data())
+    # P0: إعادة تدريب lifecycle من TradeMemory مُعطَّلة؛ لا dataset_id لها.
 
     # Start lifecycle position monitor
     global _lifecycle_task
@@ -2958,10 +2930,23 @@ async def economic_backtest_run() -> dict[str, Any]:
                 str(python), "-u", str(script),
                 "--symbol", "XAUUSD", "--horizon", "60", "--gated",
                 cwd=str(root),
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
+                # FIX (2026-11-22): DEVNULL كان يبتلع أخطاء السكربت (فشل صامت
+                # على قفل nexus.duckdb). نلتقط المخرجات في ملف سجل دائم.
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
             )
-            await asyncio.wait_for(proc.wait(), timeout=900)
+            out_bytes, _ = await asyncio.wait_for(proc.communicate(), timeout=900)
+            from datetime import datetime, timezone
+            _log = root / "logs" / "economic_backtest.log"
+            try:
+                _log.parent.mkdir(parents=True, exist_ok=True)
+                _log.write_text(
+                    f"=== run {datetime.now(timezone.utc).isoformat()} rc={proc.returncode}\n"
+                    + (out_bytes or b"").decode("utf-8", errors="replace"),
+                    encoding="utf-8",
+                )
+            except Exception:
+                pass
         except Exception:
             logger.warning("economic_backtest_run_failed", exc_info=True)
         finally:

@@ -13,6 +13,8 @@ from typing import Any
 import numpy as np
 from sklearn.ensemble import IsolationForest
 
+from services.nexus_ml.dataset_gate import guard  # noqa: E402 — P0: حارس إلزامي
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_PARAMS: dict[str, Any] = {
@@ -54,6 +56,7 @@ class AnomalyDetector:
 
     # ── Training ──────────────────────────────────────────────────────────
 
+    @guard
     def train(
         self,
         normal_data: np.ndarray,

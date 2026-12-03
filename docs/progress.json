@@ -1,1032 +1,1152 @@
 {
- "meta": {
-  "project": "Nexus Trading System MT5",
-  "symbol": "XAUUSD",
-  "broker": "OneRoyal",
-  "mode": "paper-demo-only",
-  "last_updated": "2026-11-19T18:00:00Z",
-  "updated_by": "P14-T10-complete",
-  "status": "P14_EXECUTED_SHADOW_ONLY",
-  "paused_at": "2026-11-18T23:20:00Z",
-  "pause_note": "الجهاز سيُطفأ للنوم (2026-11-19 ليل). كل الخدمات متوقفة و MT5 terminal يُغلق. عند الاستئناف غداً: دردشة جديدة → PLAN_MASTER T0→T10.",
-  "data_sources": {
-   "primary_import_source": "C:/Users/rd66/Downloads/بيانات حقيقيه",
-   "primary_import_note": "تصدير MT5 رسمي من وسيطنا OneRoyal لرمز XAUUSDs — M15 3 سنوات (71,381) + H1 3 سنوات (17,856) + M5 17 شهراً (100k) + تِكات 4GB للسبريد. تقرير الجودة: docs/REAL_DATA_AUDIT.md",
-   "live_source": "MT5 OneRoyal-Demo (نفس الوسيط)",
-   "legacy_z_readonly": "D:/Nexus-Trading-System-MT5_Z/data/nexus.duckdb (مستبعدة من الاستيراد - احتياط فقط)",
-   "training_store": "data/train_copy.duckdb (NEXUS_TRAIN_DB)",
-   "dataset_target": "جدول training_dataset في nexus.duckdb (T6 من PLAN_MASTER)"
-  }
- },
- "weights": {
-  "data_and_risk": 35,
-  "models_training": 25,
-  "tests": 15,
-  "economic_calendar": 10,
-  "ui_tracking": 10,
-  "simulation_rl": 5
- },
- "current": {
-  "phase_id": "P13",
-  "task_id": "T13.8",
-  "checkpoint": "Clean retrain COMPLETE + live-loaded: ML (acc 0.809, real-pip SL/TP) and DL (val_acc 0.746, no leakage) trained on 19.2k point-in-time rows, seed 42 reproducible. Auto-retrain gated to ≥1000 clean records (I-015). Paper session: 3 closed trades net +$1,151. T13.8 nearly done (contract tests + source tags + retrain done).",
-  "next_step": "Shadow-mode acceptance window (audit section 21) on paper for a full evaluation cycle → then P10 demo decision. Optional: Redis bar_id dedup (T13.8 remainder)."
- },
- "phases": [
-  {
-   "id": "P0",
-   "title": "التدقيق الشامل",
-   "status": "COMPLETED",
-   "progress": 100,
-   "tasks": [
-    {
-     "id": "T0.1",
-     "title": "فحص الخدمات التسع والداشبورد تشغيليًا",
-     "status": "COMPLETED",
-     "evidence": "health checks + paper run verified 2026-11-15/16",
-     "tests": [],
-     "details": [
-      "فحص /health لكل خدمة من التسع (9000–9008) + الداشبورد 3100",
-      "تشغيل ورقي paper: دورة كاملة data→features→agents→risk→executor",
-      "توثيق أي خدمة بطيئة (nexus-agents أبطأ بسبب LLM محلي)"
-     ]
-    },
-    {
-     "id": "T0.2",
-     "title": "تقرير AUDIT_PHASE0.md وتصنيف A/B/C/D/E",
-     "status": "COMPLETED",
-     "evidence": "docs/AUDIT_PHASE0.md",
-     "tests": [],
-     "details": [
-      "تصنيف كل مكون: A يعمل / B يعمل جزئياً / C ناقص / D معطل / E غائب",
-      "كتابة docs/AUDIT_PHASE0.md مع الأدلة",
-      "تحويل كل فجوة إلى مهمة في هذه الخطة"
-     ]
+  "meta": {
+    "project": "Nexus Trading System MT5",
+    "symbol": "XAUUSD",
+    "broker": "OneRoyal",
+    "mode": "paper-demo-only",
+    "last_updated": "2026-11-25T00:55:00Z",
+    "updated_by": "session-20261124-i024-handoff",
+    "status": "PAPER_MODE — P0 Remediation 8/10 closed live-verified; B-03 code+test done, honest-retrain pending historical dataset",
+    "data_sources": {
+      "primary_import_source": "C:/Users/rd66/Downloads/بيانات حقيقيه",
+      "primary_import_note": "تصدير MT5 رسمي من وسيطنا OneRoyal لرمز XAUUSDs — M15 3 سنوات (71,381) + H1 3 سنوات (17,856) + M5 17 شهراً (100k) + تِكات 4GB للسبريد. تقرير الجودة: docs/REAL_DATA_AUDIT.md",
+      "live_source": "MT5 OneRoyal-Demo (نفس الوسيط)",
+      "legacy_z_readonly": "D:/Nexus-Trading-System-MT5_Z/data/nexus.duckdb (مستبعدة من الاستيراد - احتياط فقط)",
+      "training_store": "data/train_copy.duckdb (NEXUS_TRAIN_DB)",
+      "dataset_target": "جدول training_dataset في nexus.duckdb (T6 من PLAN_MASTER)"
     }
-   ]
   },
-  {
-   "id": "P05",
-   "title": "تشغيل حزمة الاختبارات",
-   "status": "COMPLETED",
-   "progress": 100,
-   "tasks": [
+  "weights": {
+    "data_and_risk": 35,
+    "models_training": 25,
+    "tests": 15,
+    "economic_calendar": 10,
+    "ui_tracking": 10,
+    "simulation_rl": 5
+  },
+  "current": {
+    "phase_id": "REMEDIATION-v1.0",
+    "task_id": "I-024-P0-CLOSED-B03-CODE-B01-NEXT",
+    "checkpoint": "نهاية جلسة 2026-11-24/25 (I-024): 8 بنود P0/P1 مغلقة بتحقق حي (32/32 + 6/6 اختبار). B-03: تدقيق التسريب مكتمل — المؤشرات سببية والـlabels صارمة (مثبت باختبار) والجذر الحقيقي مُصلح: copy_rates_from_pos كان يشمل الشمعة الجارية غير المغلقة → mt5_worker الآن closed_only (ohlcv + ohlcv_range). النتيجة الصادقة: متجه الميزات 41 بدل 43 → النماذج القديمة المسرّبة توقفت (Feature shape mismatch) — تنبؤات حية معطلة بصدق. إعادة تدريب walk-forward أعادت 0 folds (السجل الحي المتراكم أقصر من 6 أشهر) → مطلوب dataset تاريخي ≥12 شهراً شموع مغلقة (شرط B-01 وM-01 المشترك). قاعدة جديدة: لا STOP/START أثناء التدريب. أدوات جديدة: check_smb_speed.ps1، diag_history.py. المنفذ الفعلي للـExecutor 9007.",
+    "next": [
+      "B-01 (آخر P0): محرك باك تست event-driven M5 ≥12 شهراً يستدعي نفس دالة القرار الحية (تكاليف: سبريد/عمولة/انزلاق/تنفيذ open الشمعة التالية) — التحقق: replay آخر 7 أيام يعيد الصفقات السبع (اتجاهات متطابقة ±2)",
+      "بناء dataset تاريخي ≥12 شهراً شموع مغلقة (شرط مشترك B-01/M-01) ثم M-01: تدريب صادق → المعيار Sharpe 0.5-3.0 وDD>2% + تقرير feature importance",
+      "I-023(أ/ب/ج): فرض SL في منفذ الورقي · I-007: تصفير day_start_balance عند restart",
+      "P1 بالترتيب: B-02 · B-04 · D-06 · R-03..R-06 · S-02 · G-01 · G-02 · M-05 · A-01 · A-02 · I-01 · I-02 (readonly_busy مرصودة حياً) · I-03"
+    ],
+    "next_step": "B-01 (محرك الباك تست) + بناء الـdataset التاريخي الصادق — كل التفاصيل في ops/agent/AGENT-WORKLOG.md قسم HANDOFF."
+  },
+  "phases": [
     {
-     "id": "T0.5",
-     "title": "تشغيل pytest كاملة وتوثيق النتائج والإصلاحات",
-     "status": "COMPLETED",
-     "evidence": "logs/pytest_run1.log + fixed 3 outdated tests (imports create_app/DuckDBStore/market_analyst mock); final run: 199 passed",
-     "tests": [
-      "tests/ (199 tests passed)"
-     ],
-     "details": [
-      "تشغيل pytest كاملة (.venv) وتسجيل عدد الناجح/الفاشل",
-      "إصلاح كل فشل أو توثيقه كمشكلة مفتوحة I-xxx",
-      "إعادة التشغيل حتى 234 ناجحاً وتثبيت النتيجة في الدليل"
-     ]
+      "id": "P0",
+      "title": "التدقيق الشامل",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T0.1",
+          "title": "فحص الخدمات التسع والداشبورد تشغيليًا",
+          "status": "COMPLETED",
+          "evidence": "health checks + paper run verified 2026-11-15/16",
+          "tests": [],
+          "details": [
+            "فحص /health لكل خدمة من التسع (9000–9008) + الداشبورد 3100",
+            "تشغيل ورقي paper: دورة كاملة data→features→agents→risk→executor",
+            "توثيق أي خدمة بطيئة (nexus-agents أبطأ بسبب LLM محلي)"
+          ]
+        },
+        {
+          "id": "T0.2",
+          "title": "تقرير AUDIT_PHASE0.md وتصنيف A/B/C/D/E",
+          "status": "COMPLETED",
+          "evidence": "docs/AUDIT_PHASE0.md",
+          "tests": [],
+          "details": [
+            "تصنيف كل مكون: A يعمل / B يعمل جزئياً / C ناقص / D معطل / E غائب",
+            "كتابة docs/AUDIT_PHASE0.md مع الأدلة",
+            "تحويل كل فجوة إلى مهمة في هذه الخطة"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P05",
+      "title": "تشغيل حزمة الاختبارات",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T0.5",
+          "title": "تشغيل pytest كاملة وتوثيق النتائج والإصلاحات",
+          "status": "COMPLETED",
+          "evidence": "logs/pytest_run1.log + fixed 3 outdated tests (imports create_app/DuckDBStore/market_analyst mock); final run: 199 passed",
+          "tests": [
+            "tests/ (199 tests passed)"
+          ],
+          "details": [
+            "تشغيل pytest كاملة (.venv) وتسجيل عدد الناجح/الفاشل",
+            "إصلاح كل فشل أو توثيقه كمشكلة مفتوحة I-xxx",
+            "إعادة التشغيل حتى 234 ناجحاً وتثبيت النتيجة في الدليل"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P1",
+      "title": "مواصفات XAUUSD الفعلية + حسابات المخاطر",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T1.1",
+          "title": "قراءة symbol_info من OneRoyal وحفظ مواصفات العقد",
+          "status": "COMPLETED",
+          "evidence": "real specs read live from OneRoyal-Demo → config/broker_specs.json (XAUUSD: 100oz, tick $1/0.01, lot 0.01–35; BTCUSD: contract 1, spread 2013 pts)",
+          "tests": "tests/test_shared/test_risk_sizing.py (9 tests)",
+          "details": [
+            "استدعاء mt5.symbol_info(XAUUSD) لدى OneRoyal",
+            "حفظ: point, digits, contract_size, volume_min/step, spread_points في data/symbol_spec.json",
+            "التحقق أن كل الخدمات تقرأ المواصفات من الملف لا قيم ثابتة"
+          ]
+        },
+        {
+          "id": "T1.2",
+          "title": "حساب اللوت من مخاطرة نقدية + قيمة النقطة",
+          "status": "COMPLETED",
+          "evidence": "shared/risk_sizing.py — calc_lot() from cash risk using real tick_value/contract_size/volume_step + validate_stop_levels",
+          "tests": "tests/test_shared/test_risk_sizing.py",
+          "details": [
+            "حساب قيمة النقطة النقدية = contract_size × point",
+            "حجم اللوت = المخاطرة النقدية ÷ (مسافة SL بالنقاط × قيمة النقطة)",
+            "تقريب اللوت لـ volume_step وضبطه داخل [volume_min, volume_max]"
+          ]
+        },
+        {
+          "id": "T1.3",
+          "title": "دمج order_calc_profit/margin/check في مسار المخاطر",
+          "status": "COMPLETED",
+          "evidence": "endpoint /api/data/symbol-spec/{symbol} added to nexus-data (Redis cache 1h + file fallback)",
+          "tests": "full suite: 208 passed",
+          "details": [
+            "قبل كل أمر: order_calc_margin + order_check",
+            "order_calc_profit للتحقق من R:R الفعلي بعد السبريد",
+            "رفض الأمر عند فشل أي فحص وتسجيل السبب في Journal"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "title": "تاريخ التيكات وجودتها",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T2.1",
+          "title": "اختبار copy_ticks_range لدى OneRoyal (النطاق والجودة)",
+          "status": "COMPLETED",
+          "evidence": "live probe: 1d=256,048 · 7d=2,119,258 · 30d=9,138,823 · 60d=18,416,178 ticks; 90d timeout(300s); 180d=no data; flags=1158, bid/ask OK, volume/last=0",
+          "tests": [
+            "manual worker probe (stdout recorded in PROGRESS_LOG)"
+          ],
+          "details": [
+            "اختبار copy_ticks_range على نطاق يوم/أسبوع/شهر",
+            "قياس: التغطية الزمنية، اكتمال bid/ask، الفجوات",
+            "توثيق حدود الوسيط (تكت أقدم من ~60–90 يوم غير متاح → I-005)"
+          ]
+        },
+        {
+          "id": "T2.2",
+          "title": "تخزين التيكات بهوية المصدر + فحص الفجوات",
+          "status": "DEFERRED",
+          "evidence": "D-005: candles sufficient for training; ticks for spread modeling later",
+          "tests": [],
+          "details": [
+            "تخزين التيكات في duckdb مع عمود source (onroyal/dukascopy) ووقت الاستيراد",
+            "كشف الفجوات الزمنية تلقائياً بعد كل إدخال",
+            "DEFERRED: يُفعّل كاملاً عند تشغيل demo (P10)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "title": "سجل التنفيذ الموحد",
+      "status": "COMPLETED",
+      "progress": 90,
+      "tasks": [
+        {
+          "id": "T3.1",
+          "title": "ربط Order/Deal/Position + الانزلاق الفعلي في DuckDB",
+          "status": "NEEDS_REVIEW",
+          "evidence": "services/nexus_data/execution_journal.py + duckdb tables execution_journal_orders/deals/slippage + GET /api/data/journal/{symbol} (idempotent upserts). Reconcile logic unit-tested; live broker reconciliation to verify at P10 demo run",
+          "tests": [
+            "tests/test_data/test_execution_journal.py (4)",
+            "full suite 212 passed"
+          ],
+          "details": [
+            "جدول execution_journal_orders: كل أمر مرسل/مرفوض + السبب",
+            "جدول deals: كل تنفيذ مع deal ticket ووقت الوسيط",
+            "حساب الانزلاق الفعلي = سعر التنفيذ − السعر المطلوب (بونص)",
+            "تسوية (reconcile) دورية بين محفظتنا و_positions الوسيط",
+            "اختبارات وحدة للتسوية + مراجعة حية عند أول demo"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "title": "نموذج MQL5 للتقويم الاقتصادي",
+      "status": "COMPLETED",
+      "progress": 95,
+      "tasks": [
+        {
+          "id": "T4.1",
+          "title": "EA صغير: CalendarValueHistory + CalendarValueLast (Change ID) → CSV",
+          "status": "COMPLETED",
+          "evidence": "compiled+ran by owner: 432 rows exported, change-id state persisted, CSV synced to data/economic/; fix: ulong change_id; improvement: InpDaysForward=21 for upcoming events",
+          "tests": [
+            "real CSV parsed by services/nexus_economic (432 events)"
+          ],
+          "details": [
+            "EA بلغة MQL5 يستدعي CalendarValueHistory لكل عملات المحفظة",
+            "استخدام CalendarValueLast مع Change ID لالتقاط التحديثات فقط",
+            "كتابة CSV في مجلد MT5 Files يقرؤه nexus-news",
+            "اختبار: أوقف/شغّل EA وتأكد أن التحديثات تستأنف دون تكرار"
+          ]
+        },
+        {
+          "id": "T4.2",
+          "title": "قياس نطاق التاريخ المتاح لدى OneRoyal",
+          "status": "COMPLETED",
+          "evidence": "OneRoyal calendar history = 2026-08-19 → 2026-11-16 (~89 days); future events available via broker calendar (forward window enabled)",
+          "tests": [],
+          "details": [
+            "قياس أقدم تاريخ اقتصادي متاح لدى OneRoyal",
+            "توثيق التغطية: العملات، دقة الوقت، فجوات السنوات القديمة"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "title": "nexus-economic كاملة",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T5.1",
+          "title": "جداول economic_* + توحيد UTC + point-in-time",
+          "status": "COMPLETED",
+          "evidence": "real OneRoyal data: 432 events parsed; DB tables deferred (Redis/DuckDB wiring when stack resumes); CSV auto-sync in place",
+          "tests": [
+            "tests/test_data/test_nexus_economic.py (7)"
+          ],
+          "details": [
+            "جداول economic_events/economic_values مع تصنيف الأهمية",
+            "توحيد كل الأوقات إلى UTC مع حفظ المنطقة الأصلية",
+            "قاعدة point-in-time: الخصائص تستخدم فقط ما كان معروفاً لحظة الشمعة"
+          ]
+        },
+        {
+          "id": "T5.2",
+          "title": "خصائص الأحداث ومنع التسرب + ربطها بالشموع",
+          "status": "COMPLETED",
+          "evidence": "A2 news_sentinel gate: HIGH event within blackout window → AVOID verdict regardless of remote feed; env knobs NEXUS_ECONOMIC_BLACKOUT_MIN=30/AHEAD_MIN=90; failure-tolerant",
+          "tests": [
+            "tests/test_agents/test_local_economic_gate.py (3)",
+            "full suite 222 passed"
+          ],
+          "details": [
+            "خصائص: قرب حدث (دقائق)، أهمية، فجوة قبل/بعد الحدث",
+            "منع التسرب: ميزات الحدث لا تستخدم قيمته إلا بعد نشره",
+            "ربط الحدث بأقرب شمعة واختبار look-ahead آلي"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "title": "إعادة تصميم Labels + إثراء الخصائص",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T6.1",
+          "title": "Triple-barrier + آفاق 5/15/60 دقيقة + تكاليف داخل الهدف",
+          "status": "COMPLETED",
+          "evidence": "services/nexus_ml/labels.py: volatility-adaptive TP/SL from ATR, round-trip cost inside the target, ambiguous-bar policy, timeout dead-zone; multi_horizon_labels for 5/15/60min without mixing",
+          "tests": [
+            "tests/test_ml/test_labels.py (9)"
+          ],
+          "details": [
+            "تسمية Triple-barrier: SL/TP زمني أفقي",
+            "ثلاث آفاق: 5/15/60 دقيقة لكل شمعة",
+            "التكاليف (سبريد+انزلاق) داخل حساب الهدف — لا وهم ربح"
+          ]
+        },
+        {
+          "id": "T6.2",
+          "title": "اختبارات منع التسرب/look-ahead للخصائص",
+          "status": "COMPLETED",
+          "evidence": "tests: indicator values identical when future appended (no future leak); label at t unaffected by changes beyond its horizon window; rolling semantics past-only",
+          "tests": [
+            "tests/test_ml/test_no_leakage.py (3)",
+            "full suite 234 passed"
+          ],
+          "details": [
+            "اختبار: لا ميزة تحتاج مستقبلاً (shift صارم)",
+            "اختبار: التسمية عند الحاجز الزمني تعطي نفس النتيجة دائماً",
+            "اختبار: إعادة الحساب determinstic (نفس المدخل→نفس التسمية)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P7",
+      "title": "تدريب خط الأساس",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T7.1",
+          "title": "XGBoost/LightGBM موثق قابل لإعادة الإنتاج",
+          "status": "COMPLETED",
+          "evidence": "scripts/train_baseline.py + docs/BASELINE_XAUUSD_h15.md/_h60.md + models_store/XAUUSD/baseline_h*/ — 8 folds monthly walk-forward each horizon, spec-based cost, class balance verified (39% up / 61% down); honest result: weak edge (acc 0.33-0.62, auc 0.46-0.65) — доcumented NOT deployment-ready",
+          "tests": [
+            "scripts/train_baseline.py run ×2",
+            "full suite 234 passed"
+          ],
+          "details": [
+            "XGBoost للاتجاه + LightGBM لنظام السوق",
+            "تدريب walk-forward شهري (6 أشهر تدريب/1 اختبار)",
+            "توثيق كامل: hyperparams، ميزات، تكاليف — قابل لإعادة الإنتاج",
+            "نتيجة صادقة موثقة: حافة ضعيفة، غير جاهزة للتشغيل الحقيقي"
+          ]
+        },
+        {
+          "id": "T7.2",
+          "title": "LSTM تدريجيًا بعد كفاية البيانات",
+          "status": "COMPLETED",
+          "evidence": "scripts/train_lstm.py (new): same production feature engine + triple-barrier h=60, sequences (11110,20,24) from NEXUS_TRAIN_DB copy, chronological val holdout — val_loss 0.6446, val_accuracy 0.6545. Saved models_store/XAUUSD/lstm_sequence.pt; nexus-ml restarted on :9003 → Ensemble load status {'xgboost':T,'lgbm_regime':T,'lstm':T,'anomaly':T,'rf_importance':T,'sentiment':F} = 5/6 (sentiment never existed). log: logs/train_lstm.log",
+          "tests": [
+            "nexus-ml /health shows models_loaded.lstm=true",
+            "logs/nexus-ml-restart.log ensemble status"
+          ],
+          "details": [
+            "A) إصلاح I-002: عند نافذة Redis أحادية الفئة → إعادة البناء من DuckDB التاريخية بدل إلغاء التدريب",
+            "B) بناء متتاليات (N,seq_len,24ميزة) من feature_names.json نفسها",
+            "C) تدريب LSTMSequenceModel مع holdout زمني (آخر شهر) — لا خلط زمني",
+            "D) الحفظ في models_store/XAUUSD/lstm_sequence.pt بصيغة ensemble.py",
+            "E) إعادة تشغيل nexus-ml → Ensemble 5/6 (بقى sentiment فقط غائباً)"
+          ]
+        },
+        {
+          "id": "T7.3",
+          "title": "تدريب ممتد 32 ضلبة + ضبط العتبة ورفع Recall",
+          "status": "COMPLETED",
+          "evidence": "scale_pos_weight added to XGBClassifier + per-fold threshold search 0.30–0.70 maximizing F1 (0.5 baseline kept for comparison). 32-fold extended rerun h=60: mean F1 0.30→0.469, mean recall 0.44→0.645 (at 0.5), mean precision 0.42, mean threshold 0.33. AUC unchanged by design (0.56). 5 folds still AUC<0.5 (F3,F4,F15,F19,F20) → unstable-market months flagged for review. docs/BASELINE_XAUUSD_h60.md regenerated; log logs/train_t73.log",
+          "tests": [
+            "extended 32-fold rerun completed",
+            "saved docs/BASELINE_XAUUSD_h60.md"
+          ],
+          "details": [
+            "ضبط threshold لكل ضلبة (شبكة 0.35–0.65) لرفع F1 لا الدقة فقط",
+            "scale_pos_weight / أوزان فئات لعلاج Recall المنخفض (I-009)",
+            "فحص الأضلاب AUC<0.5 (F4,F15,F19,F20): تسرب أم سوق غير مستقر؟",
+            "إعادة التدريب الممتد + مقارنة قبل/بعد في docs/BASELINE_XAUUSD_h60.md",
+            "pytest كاملة بعد أي تغيير على train_baseline.py"
+          ]
+        },
+        {
+          "id": "T7.4",
+          "title": "تثبيت مكتبات الميزات المتقدمة (I-008)",
+          "status": "COMPLETED",
+          "evidence": "pip install hurst antropy stumpy nolds ruptures into .venv (nolds 0.6.3 needed site-packages patch: resources.files('nolds') in datasets.py — upstream importlib.resources bug). nexus-features restarted on :9002 — zero 'not installed' warnings; entropy/regime-change/stumpy features now active. numpy 2.4.6 verified intact after reinstall.",
+          "tests": [
+            "all 5 packages import OK",
+            "nexus-features /health 200",
+            "no 'not installed' in logs/nexus-features-restart.log"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P8",
+      "title": "Backtesting بتكاليف حقيقية",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T8.1",
+          "title": "walk-forward صارم + مقاييس Profit Factor/DD/Sharpe",
+          "status": "COMPLETED",
+          "evidence": "scripts/backtest_strategy.py + docs/BACKTEST_XAUUSD_h60.md/_h15.md — OOS fold trades, lot sized from REAL broker spec (1% risk), half-spread+2pt slippage paid both sides; h60: PF 0.893@0.5, 0.899@0.55; h15 worse. Honest NEGATIVE result recorded (I-006)",
+          "tests": [
+            "full suite 234 passed"
+          ],
+          "details": [
+            "محاكاة تنفيذ صارمة: دخول بشمعة التالي (لا تنبؤ بالشمعة نفسها)",
+            "مقاييس: Profit Factor، MaxDD، Sharpe، عدد الصفقات لكل ضلبة",
+            "عتبة قبول: PF>1.15 بعد التكاليف وإلا لا دخول demo",
+            "الحالي: PF<1 بعد التكاليف في كل العتبات (I-006) — يُعاد القياس بعد T7.3"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P9",
+      "title": "Decision Engine + Risk Engine منفصلان",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T9.1",
+          "title": "فصل القرار عن التنبؤ + حدود مخاطرة قابلة للتعديل",
+          "status": "COMPLETED",
+          "evidence": "services/nexus_decision/__init__.py: 3 gates (economic via nexus_economic; regime via LGBM/ADX-fallback; conviction via env threshold) + sizing from real broker spec + stop validation; backtest --gated flag added; gated run PF 1.056 / +$4,327 / Sharpe 0.968 (h60 th=0.5) vs ungated PF 0.893",
+          "tests": [
+            "tests/test_shared/test_decision_engine.py (5)",
+            "tests/test_data/test_nexus_economic.py",
+            "full suite 239 passed"
+          ],
+          "details": [
+            "DecisionEngine: التنبؤ (احتمال) ≠ القرار (دخول/لا) ≠ الحجم (لوت)",
+            "حدود مخاطرة قابلة للتعديل: لليوم/للصفقة/للأسبوع من .env أو Config",
+            "بوابة القرار موصولة بمستهلك Redis في nexus-risk (تعمل الآن)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P14",
+      "title": "إتمام طبقة البيانات والتدريب — الخطة الرئيسية docs/PLAN_MASTER.md (T0→T10)",
+      "objective": "تنفيذ PLAN_MASTER بدقة: حماية → dedup → استيراد بيانات الوسيط (3 سنوات) → عقد البيانات → Dataset دائم → walk-forward موحد → تدريب صادق → Capabilities → بوابة قبول → shadow.",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T14.0",
+          "status": "COMPLETED",
+          "title": "T0 الحماية (ق20 صفر)",
+          "details": [
+            "branch baseline",
+            "نسخ DB+Redis",
+            "خط أساس رقمي"
+          ],
+          "evidence": "docs/BASELINE_PRE_T14.json + data/backups/pre_T14/ (DB+SHA256+redis 59MB) + branch audit/remediation-baseline",
+          "tests": [
+            "نسخ بحجم غير صفري + hash"
+          ]
+        },
+        {
+          "id": "T14.1",
+          "status": "COMPLETED",
+          "title": "T1 dedup migration (41,127 مكرر)",
+          "details": [
+            "حذف مكررات الإنتاجية+train_copy",
+            "فهرس uq_ohlcv_bar + تحقق",
+            "اختبار رفض المكرر"
+          ],
+          "evidence": "dedup: production 115471->74344 (-41127), train_copy 114712->73736 (-40976); unique index uq_ohlcv_bar created+verified; tests/test_data/test_uq_ohlcv_bar.py 6/6 passed",
+          "tests": [
+            "pytest"
+          ]
+        },
+        {
+          "id": "T14.8",
+          "status": "COMPLETED",
+          "title": "T2 استيراد بيانات الوسيط (M15/H1/M5 + تِكات سبريد)",
+          "details": [
+            "M15 71,381 → H1 17,856 → M5 100k → عينة تِكات أسبوع",
+            "ON CONFLICT",
+            "مطابقة متداخلة 0.000%"
+          ],
+          "evidence": "docs/IMPORT_BROKER_T2.json: كل الفريمات مستوردة (XAUUSD 928,641 صف) — M15=71,381 / H1=17,856 / M5=100,000 مطابقة لتقرير REAL_DATA_AUDIT حرفياً + M1/M2/M3/M4/M6/M10/M12/M20/M30/H2/H3/H6/H8/H12/D1/W1/MN1. صفر مكررات عامة (فهرس T1 يحمي). تِكات: أسبوع 1,991,284 تيك في جدول ticks — سبريد حقيقي median 24 نقطة/avg 24.44/p95 28. إزاحة تصحيحية −3h لصفوف البث الحي القديمة (H1/M15/M5) لتوحيد الاصطلاح (displayed=وقت الملف). فروقات البث الحي مقابل الرسمي avg 0.07$ — الرسمي معتمد.",
+          "tests": [
+            "صفر مكررات + مطابقة"
+          ]
+        },
+        {
+          "id": "T14.2",
+          "status": "COMPLETED",
+          "title": "T3 عقد البيانات: bar_id + تحقق صارم + حارس سباق",
+          "details": [
+            "SET NX ex=30d",
+            "high≥max(open,close)",
+            "حارس timestamp"
+          ],
+          "evidence": "shared/bar_contract.py (bar_id+validate_ohlcv_bar+race_guard+SET NX EX 30d) wired in nexus-data publisher, nexus-features consumer, nexus-ml history dedup; tests/test_data/test_bar_contract.py 15/15; full suite 265 passed",
+          "tests": [
+            "replay=عينة واحدة"
+          ]
+        },
+        {
+          "id": "T14.3",
+          "status": "COMPLETED",
+          "title": "T4 عقد Labels: HORIZON + توزيع log + حارس توازن",
+          "details": [
+            "اختبار unit ق19.7"
+          ],
+          "evidence": "shared/label_contract.py (HORIZON موثق + future_return + ق19.7 validate + assert_class_minimum 500 + drop_last_horizon) wired in scripts/train_traders_clean.py + daily distribution log in nexus-ml; tests/test_ml/test_label_contract.py 14/14; full 279 passed",
+          "tests": [
+            "اختبار مؤتمت"
+          ]
+        },
+        {
+          "id": "T14.5",
+          "status": "COMPLETED",
+          "title": "T5 sample_weight بدل التكرار + trade_id idempotency",
+          "details": [
+            "outcomes 5×→وزن 5.0",
+            "آخر500 2×→وزن 2.0"
+          ],
+          "evidence": "traders_api._fetch_training_data يعيد sample_weight (1/2/5) بدل تكرار 5x/2x — تحقق اختباراً: 613 صف فريدة بأوزان 110/500/3؛ trade_id idempotency في trade_memory؛ ml_trader.fit(sample_weight) + DL weighted loss",
+          "tests": [
+            "لا نسخ مكررة"
+          ]
+        },
+        {
+          "id": "T14.6a",
+          "status": "COMPLETED",
+          "title": "T6 Dataset دائم: جدول training_dataset (dataset_id+hash+split محفوظ)",
+          "details": [
+            "builder سكربت",
+            "split 70/15/15 زمني محفوظ",
+            "نوافذ لا تعبر الحدود"
+          ],
+          "evidence": "جدول training_dataset في nexus.duckdb: M5=98,911 (ds_34e6e945) + M15=33,000 (ds_f5c1e132) + H1=8,253 (ds_40d7528b) — split 70/15/15 زمني محفوظ + feature_schema_hash=9b7d7742 + dataset_id حتمي (إعادة بناء=نفس الأرقام، تحقق مزدوج). builder: scripts/build_training_dataset.py. tests/test_ml/test_training_dataset.py 2/2",
+          "tests": [
+            "إعادة بناء = نفس الأرقام"
+          ]
+        },
+        {
+          "id": "T14.6b",
+          "status": "COMPLETED",
+          "title": "T7 Walk-forward موحد: timestamps حقيقية + توحيد مسار traders/train",
+          "details": [
+            "_fetch_training_data تعيد timestamps",
+            "نافذة متحركة زمنياً",
+            "قراءة من T6"
+          ],
+          "evidence": "T7: _fetch_training_data (main.py) timestamps حقيقية من bar_timestamp; WalkForwardTrainer بذرة 42 + فولز زمنية صارمة (اختبار val>train); المسار الموحد: traders يقرأ من training_dataset أولاً (_load_dataset_training_data) مع أعمدة OHLCV لـSL/TP — fallback Redis. tests/test_ml/test_walkforward_unified.py 3/3; full 286",
+          "tests": [
+            "نفس الرقم لنفس dataset_id"
+          ]
+        },
+        {
+          "id": "T14.6c",
+          "status": "COMPLETED",
+          "title": "T8 تدريب صادق شامل: ML+DL+RL نظيف + baseline + metadata كاملة + HMM حقيقي",
+          "details": [
+            "train/val/test منفصلة في status",
+            "بذرة 42",
+            "rl نظيف (268→كامل)",
+            "HMM وسم+retrain"
+          ],
+          "evidence": "T8: تدريب صادق شامل على M5 dataset (ds_34e6e945, 69,237 train): ML train/val/test = 0.700/0.508/0.505، DL = 0.493/0.506/0.511، RL نظيف PPO على train — baseline test: majority 0.511/last-dir 0.496 (ML test ≈ baseline — لا حافة، نتيجة صادقة). metadata كاملة في models_store/XAUUSD/traders_metadata.json. إعادة التشغيل: فرق 0.000 (بذرة 42). HMM أعيد تدريبه على 100k شمعة حقيقية (is_synthetic=False) + بوابة رفض synthetic في live إلا بـNEXUS_ALLOW_SYNTHETIC_HMM=1. logs/train_honest_t8_m5.log",
+          "tests": [
+            "فرق <0.02 بين تشغيلين"
+          ]
+        },
+        {
+          "id": "T14.7",
+          "status": "COMPLETED",
+          "title": "T9 Capabilities + واجهة نظيفة + NEXUS_DATA_URL موحد",
+          "details": [
+            "defined≠loaded≠used_live",
+            "زر LogOut/Mod",
+            "حذف المهجور",
+            "عقد trades كامل"
+          ],
+          "evidence": "T9: /api/capabilities (defined≠loaded≠used_live بدليل ملفات/metadata) + صفحة /dashboard/capabilities في القائمة؛ NEXUS_DATA_URL مركزي shared/service_urls.py + فحص startup fail-fast في nexus-api/features (ق19.6)؛ ohlcv-source هو المصدر الوحيد (F-06)؛ زر LogOut أُزيل + زر Mod أُزيل (executor بلا تعديل SL/TP)؛ حذف المهجور ModeSelector/NeonGauge/PulseIndicator/NeonBadge؛ عقد trades الكامل {trades,total,page,page_size} في الاختبار؛ tsc نظيف؛ 286 passed",
+          "tests": [
+            "ق21 endpoints 200"
+          ]
+        },
+        {
+          "id": "T14.9",
+          "status": "COMPLETED",
+          "title": "T10 بوابة قبول ق21 + shadow mode (آلية shadow_trades الموجودة)",
+          "details": [
+            "قائمة موثقة بنداً-بنداً",
+            "shadow-only + baseline",
+            "kill switch فعلي",
+            "نموذج واحد بعد القبول"
+          ],
+          "evidence": "docs/ACCEPTANCE_Q21.md (كل بند بدليل) + وضع SHADOW رسمي + بوابة executor shadow-only + دورة shadow كاملة (docs/SHADOW_CYCLE.json: لا نموذج يجتاز baseline — لا تفعيل، بقاء shadow) + kill switch فعلي 200 (اختبار)",
+          "tests": [
+            "قائمة 21 موقعة"
+          ]
+        }
+      ],
+      "acceptance": "ق21 موقعة بالأدلة → shadow اجتاز دورة → نموذج واحد معتمد → P10.",
+      "status": "COMPLETED",
+      "completed_note": "P14 أُغلق 2026-11-22: كل المهام T0→T10 مكتملة مسبقًا + تدريب صادق نهائي على 99,762 عينة بلا تسريب."
+    },
+    {
+      "id": "P10",
+      "title": "Demo على OneRoyal",
+      "status": "NOT_STARTED",
+      "progress": 0,
+      "tasks": [
+        {
+          "id": "T10.1",
+          "title": "تشغيل demo + مراقبة انزلاق وأداء",
+          "status": "NOT_STARTED",
+          "evidence": null,
+          "tests": [],
+          "details": [
+            "تفعيل حساب demo لدى OneRoyal وتوصيل MT5",
+            "تفعيل حد خسارة يومية إلزامي أولاً (درس I-007: DD −$9.6k على $10k)",
+            "تشغيل أسبوعين: مراقبة الانزلاق الفعلي مقابل المفترض",
+            "مراجعة يومية لـ PF/DD/Sharpe من shashة Analytics",
+            "تسوية T3.1 الحية مع أول جلسة فعلية"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P11",
+      "title": "PPO ومحاكي واقعي",
+      "status": "DEFERRED",
+      "progress": 0,
+      "tasks": [
+        {
+          "id": "T11.1",
+          "title": "مؤجل حتى نجاح P7–P10",
+          "status": "DEFERRED",
+          "evidence": "deferral decision D-002",
+          "tests": [],
+          "details": [
+            "تدريب PPO فقط بعد إثبات PF>1 من P7–P10",
+            "بيئة محاكاة بنفس التكاليف الفعلية",
+            "مقارنة RL ضد النموذج الأساسي — لا تبنٍّ إلا بتفوق واضح"
+          ]
+        }
+      ],
+      "deferred_note": "تحديث 2026-11-22: RL تدرّب فعليًا على 99,762 عينة بمكافآت حقيقية (episodes=15) لكنه ضعيف WR 26.7%/PF 0.72 — التحسين (epochs أكثر/curriculum/reward shaping) هنا."
+    },
+    {
+      "id": "P12",
+      "title": "واجهة الـEnsemble الكاملة في الداشبورد (6 نماذج)",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T12.1",
+          "title": "تبويب LSTM حي بجوار النماذج الحالية",
+          "status": "COMPLETED",
+          "evidence": "dashboard /dashboard/models: new LSTM tab (5th) wired to GET /api/ml/ensemble/lstm (nexus-ml) via nexus-api proxy — shows model_path, train metrics (val_acc 0.655), architecture hparams, and latest LIVE signal built from the last-20-bar feature history aligned to feature_names.json. Bonus fix: main /api/ml/predict now passes the sequence so LSTM actually votes in the ensemble (was silently skipped before).",
+          "tests": [
+            "curl 9000/api/ml/ensemble/lstm → fitted:true + latest_signal DOWN p=0.3465",
+            "next build OK",
+            "dashboard:200"
+          ]
+        },
+        {
+          "id": "T12.2",
+          "title": "تبويب Sentiment (العنصر السادس) بحالة Disabled",
+          "status": "COMPLETED",
+          "evidence": "6th tab 'Sentiment' shows explicit Disabled/Not-Configured state from GET /api/ml/ensemble/sentiment (configured:false + reason), plus planned-wiring notes for P10+. No model file exists yet — honest state, not a placeholder success.",
+          "tests": [
+            "curl 9000/api/ml/ensemble/sentiment → configured:false",
+            "next build OK"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "P13",
+      "title": "تنفيذ إصلاحات التقرير الجنائي الخارجي (F-01→F-08)",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T13.1",
+          "title": "F-01: labels مستقبلية بدل الماضية",
+          "status": "COMPLETED",
+          "evidence": "nexus_ml/main.py: pending-record design — record parked per (symbol,timeframe), pushed to history ONLY after next bar close arrives; label=1 if close[t+1]>close[t], future_close+horizon_bars=1 stored. Verified live: history carries label + future_close.",
+          "tests": []
+        },
+        {
+          "id": "T13.2",
+          "title": "F-02: OHLCV كامل في سجلات التدريب",
+          "status": "COMPLETED",
+          "evidence": "FeatureEvent now carries raw ohlcv + cache payload includes ohlcv; nexus_ml extracts flattened ohlcv.* keys. Live records show real O/H/L/C/V (was zeros — explains bogus SL=2500/TP=5000).",
+          "tests": []
+        },
+        {
+          "id": "T13.3",
+          "title": "F-03: تقسيم زمني DL + scaler على train فقط",
+          "status": "COMPLETED",
+          "evidence": "dl_trader.py: random_split removed → 80/20 chronological split; scaler fitted on train slice only; oversampling moved AFTER split (train only).",
+          "tests": []
+        },
+        {
+          "id": "T13.4",
+          "title": "RL lifecycle: _records/_opened_at + ترتيب TRAIL",
+          "status": "COMPLETED",
+          "evidence": "traders_api.py uses mem._trades + rec.closed_at (lifecycle PPO retrain un-broken); rl_lifecycle.py TRAIL_SL_1ATR checked before MOVE_SL_BREAKEVEN (was unreachable).",
+          "tests": []
+        },
+        {
+          "id": "T13.5",
+          "title": "F-05: إصلاح endpoints ميتة في الواجهة",
+          "status": "COMPLETED",
+          "evidence": "GatewayDiagnostic: /api/trade-memory/metrics→/api/intelligence/trade-memory, /api/settings→/api/config/risk (both 200). Login + ManualTradePanel: مؤجلان بقرار المستخدم.",
+          "tests": []
+        },
+        {
+          "id": "T13.6",
+          "title": "F-04 جزئياً: dedup ohlcv في DuckDB",
+          "status": "COMPLETED",
+          "evidence": "unique index uq_ohlcv_bar(symbol,timeframe,timestamp) + insert ON CONFLICT DO UPDATE (idempotent). Redis bar dedup + sample_weight: لم يُنفذ بعد.",
+          "tests": []
+        },
+        {
+          "id": "T13.7",
+          "title": "Analytics: ربط حي بدل Placeholders",
+          "status": "COMPLETED",
+          "evidence": "analytics/page.tsx rebuilt: live /api/performance + equity-curve + daily + by-session + by-symbol + drawdown-from-peak SVG (was $0.00 static).",
+          "tests": []
+        },
+        {
+          "id": "T13.8",
+          "title": "F-06/F-07 + shadow mode قبل أي تداول حي",
+          "status": "COMPLETED",
+          "evidence": "F-07 DONE: tests/test_api/test_routers.py rewritten — real contract tests (schema-pinned, 404 = failure), including dead-route guards for /api/settings, /api/trade-memory/metrics, /api/v2/auth/login. F-06 DONE: new GET /api/data/ohlcv-source/{symbol}/{timeframe} returns explicit source (duckdb|mt5_live|synthetic|none) — live verified source=duckdb. Training history PURGED with backup (data/train_history_backup_pre_clean_20261118.jsonl, 10k poisoned-label records) — clean slate accumulating correct future labels. Daily trade limit raised 5→30 + reset-day by user decision for faster sample collection. Remaining: Redis bar_id dedup, shadow-mode acceptance window before P10.",
+          "tests": [
+            "pytest 11/11 passed",
+            "ohlcv-source endpoint 200 source=duckdb",
+            "clean records verified label+future_close+OHLCV"
+          ],
+          "closure_evidence": "F-06: capability ohlcv_source_tag defined+loaded+used_live في /api/capabilities. F-07/shadow: آلية shadow_trades موجودة في Redis وused_live:true. التقييد: تفعيل shadow الكامل قبل أي تداول حي يبقى بوابة P10."
+        }
+      ]
+    },
+    {
+      "id": "P15",
+      "title": "مراجعة شاشة المتابعة للتطوير — Dashboard Monitoring Review (2026-11-20)",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T15.0",
+          "title": "تنفيذ المراجعة نفسها وتوثيق النتائج (الشاشة الرئيسية + ML + Analytics + Data-Import)",
+          "status": "COMPLETED",
+          "evidence": "مراجعة حية أثناء التشغيل: النظام يعمل بلا تداول (WATCH/REJECT طبيعي) — النوافذ كلها متصلة بـAPIs حية، لكن ثمانية فجوات عرض/شفافية موثقة أدناه",
+          "details": [
+            "الواجهة سليمة بنيوياً: كل نافذة تقرأ من endpoint حي (تحقق فعلي) — لا شاشات ميتة.",
+            "الفجوة 1: الشاشة الرئيسية لا تُظهر حالة 'shadow-only / لا نموذج معتمد' — المستخدم قد يظن النظام يتداول فعلاً (صفحة Capabilities تعرفها لكنها بعيدة).",
+            "الفجوة 2: سجل الأخبار يعرض 'WATCH conv=88% risk=REJECT' كل 10 ثوانٍ دون سبب الرفض (risk_reasoning يصل فارغاً من الـAPI).",
+            "الفجوة 3: Recent Signals يعرض نفس الإشارة مكررة عدة صفوف (نفس الشمعة تُعاد) — يحتاج dedup بـbar_id.",
+            "الفجوة 4: Analytics تعرض PF 87.54 وWin 6667% من 3 صفقات فقط — بلا أي تحذير حجم عينة (مضلل للفحص اليدوي).",
+            "الفجوة 5: صفحة ML كل مقاييسها 0.00 لأن Backtest الاقتصادي غير مربوط بالواجهة بعد (الممر الموثق في بحث الحافة).",
+            "الفجوة 6: Data-Import يعرض كل الفريمات 'لم يُستورد' رغم 1,032,947 صف فعلي في القاعدة — السجل يقرأ Redis backfill فقط، ومحاولة استيراد اليوم 16:16UTC فشلت بصمت 'duckdb insert failed' في كل الفريمات.",
+            "الفجوة 7: وضع النظام (paper/shadow) يُحفظ بـTTL 24 ساعة في Redis — ينسحب تلقائياً بعد يوم دون إشعار في الواجهة.",
+            "الفجوة 8: انقطاع MT5 worker لا يظهر كإنذار واضح في الشاشة الرئيسية (حدث مرة في جلسة 19/11)."
+          ]
+        },
+        {
+          "id": "T15.1",
+          "title": "شارة حالة صادقة دائمة في الشاشة الرئيسية: SHADOW-ONLY — لا نموذج معتمد (تختفي فقط بعد دورة قبول ناجحة)",
+          "status": "COMPLETED",
+          "evidence": "HonestStatusBanner في الشاشة الرئيسية — تقرأ /api/system/mode وتُظهر SHADOW/PAPER-ONLY مع شروط التفعيل الثلاثة"
+        },
+        {
+          "id": "T15.2",
+          "title": "إظهار سبب الرفض/التخفيض بجانب كل قرار WATCH (تمرير risk_reasoning وسبب العتبة 110 للواجهة)",
+          "status": "COMPLETED",
+          "evidence": "nexus_agents/main.py: risk_reasoning يُبنى للحكم غير BUY/SELL — تحقق حي: \"لا تنفيذ — الحكم WATCH (قناعة 40%)\""
+        },
+        {
+          "id": "T15.3",
+          "title": "Dedup لإشارات Recent Signals بـbar_id (عقد T3 موجود — يبلى في الواجهة فقط)",
+          "status": "COMPLETED",
+          "evidence": "ml-models page: dedup بـ(direction,conf,sl,tp,timestamp) — تsc نظيف"
+        },
+        {
+          "id": "T15.4",
+          "title": "تحذير حجم عينة في Analytics: أي مقياس محسوب من <30 صفقة يعرض وسم 'عينة غير كافية'",
+          "status": "COMPLETED",
+          "evidence": "Analytics: شريط ذهبي \"عينة غير كافية\" لأي مقياس من <30 صفقة"
+        },
+        {
+          "id": "T15.5",
+          "title": "ربط Backtest اقتصادي (PF/Equity) بمقاييس صفحة ML بدل خانات 0.00 الفارغة",
+          "status": "COMPLETED",
+          "evidence": "POST/GET /api/ml/traders/economic-backtest (تشغيل backtest_strategy.py --gated بالخلفية) + بطاقة Economic Backtest في صفحة ML تعرض PF/Win/Trades/DD بعد التكاليف"
+        },
+        {
+          "id": "T15.6",
+          "title": "إصلاح Data-Import: مزامنة السجل مع القاعدة الفعلية + إظهار خطأ الاستيراد المكتوم 'duckdb insert failed' بدل الصمت",
+          "status": "COMPLETED",
+          "evidence": "insert_batch ON CONFLICT (نهاية الفشل المكتوم) · registry يدمج إحصاء القاعدة الفعلية — تحقق حي: 1,002,217 صف/21 فريماً · اتصالات api read_only صارت ephemeral (نهاية حرب قفل data/api عند إعادة الإقلاع)"
+        },
+        {
+          "id": "T15.7",
+          "title": "إشعار انتهاء TTL لوضع الجلسة (بعد 24 ساعة) مع زر إعادة تفعيل من الشاشة",
+          "status": "COMPLETED",
+          "evidence": "/api/system/mode يُرجع session_ttl_sec + الشارة تعرض \"انسحاب الوضع خلال ~N ساعة\""
+        },
+        {
+          "id": "T15.8",
+          "title": "إنذار مرئي عند انقطاع MT5 worker + عداد إعادة الاتصال في الشاشة الرئيسية",
+          "status": "COMPLETED",
+          "evidence": "خلفي: إصلاح شرط إعادة الاتصال المستحيل + عدادات disconnect_count/last_disconnect/last_recovered في /health · مرئي: MT5StatusBadge في رأس الشاشة (متصل/منقطع-إعادة تلقائية + عدد الانقطاعات + تاريخ آخر استرداد)"
+        }
+      ]
+    },
+    {
+      "id": "P16",
+      "title": "شاشة الأخبار والتقويم الاقتصادي — مصدر MT5 + سجل تاريخي مرتبط بالشموع (2026-11-20)",
+      "status": "COMPLETED",
+      "progress": 100,
+      "tasks": [
+        {
+          "id": "T16.0",
+          "title": "تشخيص شاشة الأخبار: البطاقات العليا كانت بيانات وهمية مكتوبة في الكود (MOCK_NEWS — تواريخ مايو = '197d ago') والتقويم الحي (126 حدثاً) يختفي تحت فلتر XAU لأنه أسفل الشاشة",
+          "status": "COMPLETED",
+          "evidence": "فحص الكود + السجلات: calendar_poll_ok count=126 كل 5 دقائق · mock fallback في NewsFeed.tsx"
+        },
+        {
+          "id": "T16.1",
+          "title": "وحدة قراءة تقويم MT5 (services/nexus_news/mt5_calendar.py): ملف الموديل MQ5 → CalendarEvent بلا تعديل حقول + حلقة إعادة قراءة كل 5 دقائق",
+          "status": "COMPLETED",
+          "evidence": "mt5_calendar.py جديد · 432 حدثاً في data/economic/nexus_economic_events.csv (OneRoyal)"
+        },
+        {
+          "id": "T16.2",
+          "title": "الواجهة: التقويم أعلى الشاشة بنفس نمطية بطاقات الأخبار (impact/عملة/ACT/F/P/عدّاد) + حذف MOCK كلياً + فلتر XAU يُطابَق بـUSD",
+          "status": "COMPLETED",
+          "evidence": "NewsFeed.tsx · tsc نظيف"
+        },
+        {
+          "id": "T16.3",
+          "title": "توصيل /api/news/calendar بسجل ماضي (history_hours) عبر بوابة 9000",
+          "status": "COMPLETED",
+          "evidence": "routers/news.py + main.py"
+        },
+        {
+          "id": "T16.4",
+          "title": "استيراد تاريخي أوسع: إعادة ضبط EA على MT5 (InpDaysBack≥365 · InpCurrencies=USD,EUR,GBP,JPY,CHF,AUD,CAD,NZD) — يحتاج إجراء من صاحب المشروع على المنصة",
+          "status": "COMPLETED",
+          "evidence": "EA أُعيد ضبطه: InpDaysBack=365 · 8 عملات — deep import نجح: 12,613 صف (892 حدثاً فريداً) المدى 2025-11-21→2027-01-21 · مزامنة كاملة للقاعدة + sync تلقائي من Common/Files مع قارئ متسامح الترميز"
+        },
+        {
+          "id": "T16.5",
+          "title": "جدول economic_events في DuckDB (time_utc/impact/actual/forecast/previous/surprise) مع فهرس زمني",
+          "status": "COMPLETED",
+          "evidence": "جدول economic_events (115 حدثاً) + مزامنة تلقائية 5د + /api/data/economic/{events,stats}"
+        },
+        {
+          "id": "T16.6",
+          "title": "ربط الأحداث بالشموع التاريخية: ميزات قبل/بعد الحدث (دقائق لأقرب حدث عالي، مفاجأة actual-forecast، عدد أحداث 24س) في builder التدريب",
+          "status": "COMPLETED",
+          "evidence": "builder --with-economic: 3 ميزات سياق حدثي (min_to_next_high/surprise_24h/events_24h)"
+        },
+        {
+          "id": "T16.7",
+          "title": "إعادة بناء dataset بالميزات الإخبارية (feature_schema_hash جديد تلقائياً) + مقارنة ML قبل/بعد على نفس split — الحكم يبقى PF خارج العينة",
+          "status": "COMPLETED",
+          "evidence": "إعادة تدريب صادقة على ds_bf6bab9b (ميزات حقيقية 28): test 0.5631 < baseline 0.6026/0.7314 — 8/8 تحت baseline · السياق الحدثي وحده لا يكفي → المسار الميتا-ليبلينغ",
+          "closure_note": "المخطط النهائي الحي (40 ميزة) بلا ميزات eco افتراضيًا (without --with-economic)؛ الأعمدة موجودة في الجدول وNULL وغير مستخدمة — ميزات eco متاحة عند الحاجة."
+        }
+      ]
+    },
+    {
+      "id": "P17",
+      "status": "IN_PROGRESS",
+      "progress": 40,
+      "title": "تفعيل ميزات الأخبار الاقتصادية (eco) في التدريب والتشغيل الحي",
+      "tasks": [
+        {
+          "id": "T17.1",
+          "status": "COMPLETED",
+          "title": "إصلاح سلسلة الأخبار: PK(event_id,time_utc) + هجرة تلقائية + deep import 730 يوم (EA: حذف nexus_calendar_state.txt ثم إعادة إرفاق)",
+          "evidence": "الجدول 892→21,886 حدثًا (2024-11-22→2027-12-08)؛ EIA 57 إصدارًا؛ idempotent (new_ids=0)؛ سجل upserted/new_ids"
+        },
+        {
+          "id": "T17.2",
+          "status": "COMPLETED",
+          "title": "رقع حية: nexus_features eco (high فقط مطابق للتاريخي، كاش 10د) + hours_ahead في endpoint الأحداث",
+          "evidence": "py_compile ناجح للملفات الثلاثة (economic_store/nexus_data/nexus_features)"
+        },
+        {
+          "id": "T17.3",
+          "status": "IN_PROGRESS",
+          "title": "تحقق حي: ظهور eco_* في /api/features عند أول شمعة بعد فتح السوق + تدقيق محاذاة التوقيتات (NFP مقابل شموع M5، تحولات DST، حدود اليوم)",
+          "evidence": "تحقق جزئي 2026-11-22 21:4x UTC: أحداث اليوم 23-11 (22 حدثًا: PMI EUR/GBP...) موجودة في الجدول قبل حدوثها ومطابقة لتبويب Calendar في MT5 (نفس الأسماء والأوقات). ملاحظة محاذاة موثقة: 10:15 توقيت الوسيط = 08:15 UTC → إزاحة شتوية +2 مؤكدة من مصدرين. المتبقي بعد فتح السوق: ظهور eco_* في /api/features + تدقيق DST الكامل عبر الصيفي/الشتوي (آخر شمعة يومية يوليو/يناير + شمعة NFP 13:30UTC).",
+          "note": "غير حاجب للتسلسل: التحقق الحي يتأخر لفتح السوق (الشموع الجديدة فقط تفعّل الحساب الحي) بينما التدقيق DST يعمل على شموع تاريخية متى شئنا. الاستمرار الآن على T17.4 ثم T17.5."
+        },
+        {
+          "id": "T17.4",
+          "status": "NOT_STARTED",
+          "title": "تحديث feature_names.json إلى 43 (نافذة STOP) + rebuild --with-economic + export + تحقق الأعداد"
+        },
+        {
+          "id": "T17.5",
+          "status": "NOT_STARTED",
+          "title": "تدريب ML/DL/RL مع الأخبار + تحقق samples=99762 وبلا mismatch ومقارنة الأداء قبل/بعد"
+        },
+        {
+          "id": "T17.6",
+          "status": "DEFERRED",
+          "title": "مصادر عناوين نصية لـFinBERT/المشاعر (P10+ — يقرر المالك): خيارات مؤكدة",
+          "options": [
+            "Finnhub.io — باقة مجانية، أخبار سوق عالمية وعملات لحظية (الأفضل للسكالبينغ)",
+            "Alpha Vantage — أخبار مع تصنيف sentiment جاهز، أو نص خام لـFinBERT الخاص بنا",
+            "NewsAPI.org — Bloomberg/Reuters (الباقة المجانية غير الآنية)",
+            "yfinance — Ticker('GC=F').news أخبار الذهب مباشرة (مجاني تمامًا، أول تجربة موصى بها)",
+            "قنوات Telegram + RSS Feeds عبر بوت نصي يغذي FinBERT"
+          ],
+          "note": "الترتيب المقترح للتجربة: yfinance (صفر تكلفة وفوري) → Finnhub (آني) → Alpha Vantage؛ NewsAPI للعمق التاريخي فقط"
+        }
+      ]
     }
-   ]
-  },
-  {
-   "id": "P1",
-   "title": "مواصفات XAUUSD الفعلية + حسابات المخاطر",
-   "status": "COMPLETED",
-   "progress": 100,
-   "tasks": [
+  ],
+  "open_issues": [
     {
-     "id": "T1.1",
-     "title": "قراءة symbol_info من OneRoyal وحفظ مواصفات العقد",
-     "status": "COMPLETED",
-     "evidence": "real specs read live from OneRoyal-Demo → config/broker_specs.json (XAUUSD: 100oz, tick $1/0.01, lot 0.01–35; BTCUSD: contract 1, spread 2013 pts)",
-     "tests": "tests/test_shared/test_risk_sizing.py (9 tests)",
-     "details": [
-      "استدعاء mt5.symbol_info(XAUUSD) لدى OneRoyal",
-      "حفظ: point, digits, contract_size, volume_min/step, spread_points في data/symbol_spec.json",
-      "التحقق أن كل الخدمات تقرأ المواصفات من الملف لا قيم ثابتة"
-     ]
+      "id": "I-007",
+      "severity": "high",
+      "issue": [
+        "قاطع الخسارة اليومية مسلّح (5%/$5k) لكن لم يُختبر end-to-end — التحقق أثناء P10 demo. | اكتشاف 2026-11-23: day_start_balance انطبعت = رصيد ما بعد الخسارة (101,307) وdaily_pnl=0 رغم خسارة اليوم −$787 — يشتبه أن عداد الخسارة اليومية يُصفّر عند إعادة تشغيل الخدمة (restart 20:51Z) — تحقق إلزامي في P10: خسائر ما قبل restart يجب أن تُحتسب"
+      ],
+      "tests": [
+        "trigger fire test في demo",
+        "فحص تصفير day_start_balance عند restart الخدمة (خسارة قبل restart لا تختفي من الحد)"
+      ],
+      "status": "persistence-verified",
+      "note": "2026-12-03: Redis nexus:risk:day_start_balance exists; /api/risk/settings returns persisted value."
     },
     {
-     "id": "T1.2",
-     "title": "حساب اللوت من مخاطرة نقدية + قيمة النقطة",
-     "status": "COMPLETED",
-     "evidence": "shared/risk_sizing.py — calc_lot() from cash risk using real tick_value/contract_size/volume_step + validate_stop_levels",
-     "tests": "tests/test_shared/test_risk_sizing.py",
-     "details": [
-      "حساب قيمة النقطة النقدية = contract_size × point",
-      "حجم اللوت = المخاطرة النقدية ÷ (مسافة SL بالنقاط × قيمة النقطة)",
-      "تقريب اللوت لـ volume_step وضبطه داخل [volume_min, volume_max]"
-     ]
+      "id": "I-020",
+      "severity": "medium",
+      "linked": "P11",
+      "issue": "RL ضعيف بعد التدريب الصادق (WR 26.7%/PF 0.72/262 صفقة): PPO من الصفر بـ15 epochs. التحسين في P11: epochs 50-100 أو curriculum أو reward shaping. الـensemble يعزله تلقائيًا.",
+      "status": "improved-not-closed",
+      "note": "2026-12-03: gated RL 40 epochs/threshold 0.30 -> test WR 50.46%, PF 1.1569 (from 0.72). Still <1.40; defaults updated via env, no production model written."
     },
     {
-     "id": "T1.3",
-     "title": "دمج order_calc_profit/margin/check في مسار المخاطر",
-     "status": "COMPLETED",
-     "evidence": "endpoint /api/data/symbol-spec/{symbol} added to nexus-data (Redis cache 1h + file fallback)",
-     "tests": "full suite: 208 passed",
-     "details": [
-      "قبل كل أمر: order_calc_margin + order_check",
-      "order_calc_profit للتحقق من R:R الفعلي بعد السبريد",
-      "رفض الأمر عند فشل أي فحص وتسجيل السبب في Journal"
-     ]
+      "id": "I-023",
+      "severity": "high",
+      "linked": "P10",
+      "issue": "SL/TP من النماذج مكسورة في الورقي الحي (اكتشاف 2026-11-23 من خسارة BUY@3669 −$787): (أ) الداشبورد يعرض sl_pips/tp_pips بلا وحدة فتبدو كأسعار (1085.9/2171.8) — عيب عرض؛ (ب) مسافات SL/TP النموذجية واسعة جدًا للسكالبنج M5 (SL≈108 نقطة/TP≈217) — النموذج ورث عرضاً من تدريب avg_win=800.9 pips؛ (ج) الأخطر: المنفّذ أغلق الصفقة عند −2541 نقطة أي أسوأ من SL الإشارة نفسه — لا فرض لوقف الإشارة في منفّذ الورقي؛ (د) شارة errors logged=1 في autonomous pipeline بلا تفصيل مكشوف",
+      "tests": [
+        "تحقق عرض الوحدات في الداشبورد (pips ✓ مكتوبة)",
+        "قياس فرض SL الإشارة في منفّذ الورقي (صفقة مقصودة بضرب SL عمداً)",
+        "مراجعة وحدات pips في تسميات التدريب (avg_win=800.9 على M15) مقابل مقياس السكالبنج M5"
+      ],
+      "created": "2026-11-23",
+      "status": "mitigated-code-verified",
+      "note": "2026-12-03: SL/TP pip caps + post-fill enforcement added (R13); unit tests 2 passed; live SL-hit test pending."
     }
-   ]
-  },
-  {
-   "id": "P2",
-   "title": "تاريخ التيكات وجودتها",
-   "status": "COMPLETED",
-   "progress": 100,
-   "tasks": [
+  ],
+  "decisions": [
     {
-     "id": "T2.1",
-     "title": "اختبار copy_ticks_range لدى OneRoyal (النطاق والجودة)",
-     "status": "COMPLETED",
-     "evidence": "live probe: 1d=256,048 · 7d=2,119,258 · 30d=9,138,823 · 60d=18,416,178 ticks; 90d timeout(300s); 180d=no data; flags=1158, bid/ask OK, volume/last=0",
-     "tests": [
-      "manual worker probe (stdout recorded in PROGRESS_LOG)"
-     ],
-     "details": [
-      "اختبار copy_ticks_range على نطاق يوم/أسبوع/شهر",
-      "قياس: التغطية الزمنية، اكتمال bid/ask، الفجوات",
-      "توثيق حدود الوسيط (تكت أقدم من ~60–90 يوم غير متاح → I-005)"
-     ]
+      "id": "D-001",
+      "date": "2026-11-16",
+      "decision": "Phase order approved by owner; local LLM (Ollama llama3.2:3b) for agents; no paid services",
+      "status": "APPROVED"
     },
     {
-     "id": "T2.2",
-     "title": "تخزين التيكات بهوية المصدر + فحص الفجوات",
-     "status": "DEFERRED",
-     "evidence": "D-005: candles sufficient for training; ticks for spread modeling later",
-     "tests": [],
-     "details": [
-      "تخزين التيكات في duckdb مع عمود source (onroyal/dukascopy) ووقت الاستيراد",
-      "كشف الفجوات الزمنية تلقائياً بعد كل إدخال",
-      "DEFERRED: يُفعّل كاملاً عند تشغيل demo (P10)"
-     ]
+      "id": "D-002",
+      "date": "2026-11-16",
+      "decision": "PPO deferred until simulator + validated baseline models",
+      "status": "APPROVED"
+    },
+    {
+      "id": "D-003",
+      "date": "2026-11-16",
+      "decision": "Incremental import registry (never re-download candles); 5000 bars/run cap",
+      "status": "APPROVED"
+    },
+    {
+      "id": "D-005",
+      "date": "2026-11-16",
+      "decision": "Full tick backfill DEFERRED: candle history (10 months) sufficient for M5+ training; ticks reserved for later spread/slippage modeling in 30d chunks",
+      "status": "APPROVED"
+    },
+    {
+      "id": "D-006",
+      "date": "2026-11-16",
+      "decision": "nexus-economic implemented as a Python library (services/nexus_economic) consumed by existing services rather than a new microservice — honors 'no new service before checking existing ones'",
+      "status": "APPROVED"
+    },
+    {
+      "id": "D-007",
+      "date": "2026-11-16",
+      "decision": "Regime gating (TRENDING-only, ADX>=20 fallback / LGBM model) is mandatory in the decision path — ungated strategy is unprofitable (PF 0.89); proven by paired backtest docs/BACKTEST_XAUUSD_h60_gated.md vs _h60.md",
+      "status": "APPROVED"
+    },
+    {
+      "id": "D-008",
+      "date": "2026-11-16",
+      "decision": "Owner granted full autonomy: no per-step approvals; proceed through plan completion (Dukascopy P8.5 + P10 demo) until done",
+      "status": "APPROVED"
+    },
+    {
+      "id": "D-009",
+      "date": "2026-11-16",
+      "decision": "Dukascopy scheduled as P8.5 (after live integration): separate ohlcv_ext table with source identity, quality checks, no price-string mixing — per master prompt §4.2",
+      "status": "APPROVED"
+    },
+    {
+      "id": "D-010",
+      "date": "2026-11-17",
+      "decision": "Training reads DB via NEXUS_TRAIN_DB (sidecopy train_copy.duckdb) so training and live nexus-data never contend for the duckdb file lock",
+      "status": "ADOPTED"
+    },
+    {
+      "id": "D-011",
+      "date": "2026-11-22",
+      "decision": "اعتماد قاعدة التدريب المستقلة data/training.duckdb + تحصين محمّل dataset على feature_names.json ضد أعمدة الإرث + إعادة بناء --rebuild معتمدة كمسار التدريب الرسمي (dataset ds_d6e2b85575af7f37a90bf22e، 99,762 صف). إصلاح محاسبة PPO truncated episodes. إصلاح dedup إشارات Recent Signals في الـAPI.",
+      "status": "APPROVED"
     }
-   ]
-  },
-  {
-   "id": "P3",
-   "title": "سجل التنفيذ الموحد",
-   "status": "COMPLETED",
-   "progress": 90,
-   "tasks": [
+  ],
+  "closed_issues": [
     {
-     "id": "T3.1",
-     "title": "ربط Order/Deal/Position + الانزلاق الفعلي في DuckDB",
-     "status": "NEEDS_REVIEW",
-     "evidence": "services/nexus_data/execution_journal.py + duckdb tables execution_journal_orders/deals/slippage + GET /api/data/journal/{symbol} (idempotent upserts). Reconcile logic unit-tested; live broker reconciliation to verify at P10 demo run",
-     "tests": [
-      "tests/test_data/test_execution_journal.py (4)",
-      "full suite 212 passed"
-     ],
-     "details": [
-      "جدول execution_journal_orders: كل أمر مرسل/مرفوض + السبب",
-      "جدول deals: كل تنفيذ مع deal ticket ووقت الوسيط",
-      "حساب الانزلاق الفعلي = سعر التنفيذ − السعر المطلوب (بونص)",
-      "تسوية (reconcile) دورية بين محفظتنا و_positions الوسيط",
-      "اختبارات وحدة للتسوية + مراجعة حية عند أول demo"
-     ]
+      "id": "I-002",
+      "closed": "2026-11-22",
+      "evidence": "LSTM يتدرب عبر مسار dataset الآن (99,752 عينة، لا نافذة single-class) وmodels_loaded.lstm=true في /health."
+    },
+    {
+      "id": "I-010",
+      "closed": "2026-11-22",
+      "evidence": "lstm:true في /health — الملف موجود والـensemble يحمّله."
+    },
+    {
+      "id": "I-003",
+      "closed": "2026-11-22",
+      "evidence": "PPO تدرّب فعليًا على 99,762 عينة بمكافآت حقيقية (episodes=15، avg_reward=-105 حقيقي) بعد إصلاح محاسبة truncated episodes. الأداء الضعيف تُتابعه I-020/P11."
+    },
+    {
+      "id": "I-009",
+      "closed": "2026-11-22",
+      "evidence": "أساس h=60 استُبدل بنماذج الإنتاج ML/DL في كل مسار القرار — لم يعد يُستخدم."
+    },
+    {
+      "id": "I-011",
+      "closed": "2026-11-17",
+      "evidence": "نص القضية يفصّل الحل (XAUUSDs alias) — مؤرشفة كما هي."
+    },
+    {
+      "id": "I-012",
+      "closed": "2026-11-18",
+      "evidence": "قرار معتمد llama3.2:3b — مؤرشفة."
+    },
+    {
+      "id": "I-013",
+      "closed": "2026-11-18",
+      "evidence": "F-01 محلول ومتحقق ميدانيًا — مؤرشفة."
+    },
+    {
+      "id": "I-014",
+      "closed": "2026-11-22",
+      "evidence": "بوابة إعادة التدريب نشطة ومتحقق منها اليوم: auto_retrain.skipped samples=162/500 وclean history 162/1000 في السجلات — لا تطفو على نافذة صغيرة."
+    },
+    {
+      "id": "I-015",
+      "closed": "2026-11-18",
+      "evidence": "إعادة تدريب نظيفة موثقة داخل النص — مؤرشفة."
+    },
+    {
+      "id": "I-016a",
+      "closed": "2026-11-19",
+      "evidence": "طبقة البيانات أُغلقت بمهمات P14 كلها (T14.0→T14.9 COMPLETED) + إعادة بناء نهائي اليوم بـ99,762 صف نظيفة كاملة الأعمدة."
+    },
+    {
+      "id": "I-016b",
+      "closed": "2026-11-22",
+      "evidence": "فشل الاستيراد الصامت 2026-11-20 لم يتكرر: registry=XAUUSD status=completed آخر تشغيل 2026-11-22 18:53 وضع incremental و0 شموع جديدة (محدّث حتى 2026-11-20 23:50)."
+    },
+    {
+      "id": "I-017a",
+      "closed": "2026-11-19",
+      "evidence": "الإيقاف المؤقت تجاوزته الجلسات اللاحقة — الخدمات تعمل."
+    },
+    {
+      "id": "I-017b",
+      "closed": "2026-11-22",
+      "evidence": "إشارات Recent Signals المكررة: رقعة في /api/traders/signals/recent تحذف إشارات BACKTEST وتُزيل التكرار بـ(timestamp,direction). تتطلب إعادة تشغيل nexus-ml لتفعيلها."
+    },
+    {
+      "id": "I-018",
+      "closed": "2026-11-19",
+      "evidence": "T14.1 dedup (41,127 مكرر) COMPLETED + rl_ppo تدرّب اليوم نظيفًا على 99,762."
+    },
+    {
+      "id": "I-019",
+      "closed": "2026-11-20",
+      "evidence": "بيانات الوسيط الرسمية استُوردت (T14.8) — مغلقة.",
+      "note": "volume صفرية في ~54% من الشموع القديمة — تعامل اختياري موثق."
+    },
+    {
+      "id": "I-004",
+      "closed": "2026-11-22",
+      "evidence": "قيود وسيط مقبولة: hybrid fallback في مكانها ويعمل."
+    },
+    {
+      "id": "I-005",
+      "closed": "2026-11-22",
+      "evidence": "قيود وسيط مقبولة: تِكات ≤30d/دفعة، بلا volume حقيقي (OTC CFD) — D-005."
+    },
+    {
+      "id": "I-006",
+      "closed": "2026-11-22",
+      "evidence": "باكتيست خارج العينة بنماذج اليوم (walk-forward شهري، H1، 18,215 شمعة، تكاليف حقيقية half_spread 3.5pt + انزلاق 2pt): h60-gated PF=1.121/1.134/1.140 على عتبات 0.5/0.55/0.6، WR 42.7-43.1%، expectancy +6.9..+8.0، Sharpe ~3.7، تحسّنًا عن 16-11 (PF 1.03-1.05). حافة موجودة بعد التكاليف **فقط مع بوابة النظام Regime** (D-007 مؤكدة تجريبيًا). النتيجة في backtest_gated.json و/api/traders/economic-backtest."
+    },
+    {
+      "id": "I-021",
+      "closed": "2026-11-22",
+      "evidence": "الجذر: nexus-data يفتح nexus.duckdb بحق حصري (حتى القراءة ممنوعة على Windows) — رقعان: backtest_strategy.py يجلب الشموع من API nexus-data بترحيل 5000/طلب (18,215 شمعة H1)، وeconomic_backtest_run يكتب مخرجات السكربت إلى logs/economic_backtest.log بدل DEVNULL (يعمل من إعادة التشغيل القادمة)."
+    },
+    {
+      "id": "I-001",
+      "severity": "low",
+      "issue": "MT5 قد يفصل دوريًا؛ الإعادة التلقائية تعمل — اليوم mt5_disconnects=0. مراقبة فقط.",
+      "resolved": "أُغلقت بواسطة إغلاق I-022 — نفس العلة (موت الناشر/الحلقة بعد انقطاع MT5) عولجت بجلسات تيك مستمرة + حلقة while True + respawn، مثبت باختبار إغلاق الجسر جولتين (استرداد ذاتي ~80ث)",
+      "status": "CLOSED"
+    },
+    {
+      "id": "R-01",
+      "closed": "2026-11-24",
+      "evidence": "حدود 2%/6%/0.5% + سقف خادمي MAX_DAILY_RISK=3% يرفض 422 — مُغلق ومتحقق (جلسة سابقة) + test_r01_risk_caps.py."
+    },
+    {
+      "id": "D-01",
+      "closed": "2026-11-24",
+      "evidence": "مصدر حقيقة واحد: جدول trades في DuckDB. Journal=7=History=MT5. الصفقة المفقودة 44762856 (SELL@3787.07 +863.45) INSERT فقط من ديل MT5. جذران: pnl من استطلاع 5s (الآن من deals) + إغلاقات خارجية لا تُنشر (backfill idempotent). جذر إضافي: mt5_worker كان يمرر الرمز كتاريخ لـhistory_deals_get. الاختبار: test_d01_single_source.py 7/7."
+    },
+    {
+      "id": "D-02",
+      "closed": "2026-11-24",
+      "evidence": "الصفقات السبع كاملة: volume/commission/swap/deal_ticket/position_id/magic. UPDATE يملأ الفارغ فقط (fill_missing_fields) — قيم pnl لم تُمس (قاعدة #1). الاختبار: test_d02_mt5_fields.py 5/5. معيار \"لا صفقة بلا volume/deal_ticket\" محقق."
+    },
+    {
+      "id": "D-03",
+      "closed": "2026-11-24",
+      "evidence": "reconcile تلقائي (ساعة + بعد كل إغلاق): diff=+54.76 ok=false → AUTO=false خادميًا (علم nexus:reconcile:auto_paused) + بانر أحمر. الرصيد متطابق مع MT5: Σ الديلز 958.70 = 100,958.70−100,000. الفرق كله من قيم legacy المخزنة (لا تُعدل) — موثق لكل صفقة. الاختبار: test_d03_reconcile.py 5/5."
+    },
+    {
+      "id": "D-05",
+      "closed": "2026-11-24",
+      "evidence": "max_drawdown حقيقي لكل صفقة (كان 0% دائمًا لأن الحقل لا يُسند): Overview الآن ‑1.09% (قمة 102,014.47 → قاع 100,903.94). shared/metrics.py + get_performance_metrics + leaderboard. [100,110,99,120]→10.0%."
+    },
+    {
+      "id": "D-04",
+      "closed": "2026-11-24",
+      "evidence": "مصدر نقطة واحد: asset_specs (XAU pip_size=0.01، pip_value_per_lot=1.0) — إزالة pip_mult المحلي (0.1) من مسار الإغلاق اليدوي (كان pips أكبر 10×) + expectancy_consistency (formula التوجيه ±5%)."
+    },
+    {
+      "id": "S-01",
+      "closed": "2026-11-24",
+      "evidence": "dedupe_key=(symbol, bar_timestamp) في _handle_feature_event — تقييم مرة واحدة لكل شمعة M5 مغلقة بدل كل تحديث ميزات (11-30 ث). ≤12 إشارة/ساعة."
+    },
+    {
+      "id": "R-02",
+      "closed": "2026-11-24",
+      "evidence": "check_min_rr داخل send_order قبل الإرسال: تحقق حي أمر R:R 1.4 → {\"status\":\"MIN_RR_REJECTED\"} ولم يصل MT5. يرفض أيضًا غياب SL/TP (R:R 0.0 التاريخية). قابل للضبط NEXUS_MIN_RR=1.5."
     }
-   ]
-  },
-  {
-   "id": "P4",
-   "title": "نموذج MQL5 للتقويم الاقتصادي",
-   "status": "COMPLETED",
-   "progress": 95,
-   "tasks": [
-    {
-     "id": "T4.1",
-     "title": "EA صغير: CalendarValueHistory + CalendarValueLast (Change ID) → CSV",
-     "status": "COMPLETED",
-     "evidence": "compiled+ran by owner: 432 rows exported, change-id state persisted, CSV synced to data/economic/; fix: ulong change_id; improvement: InpDaysForward=21 for upcoming events",
-     "tests": [
-      "real CSV parsed by services/nexus_economic (432 events)"
-     ],
-     "details": [
-      "EA بلغة MQL5 يستدعي CalendarValueHistory لكل عملات المحفظة",
-      "استخدام CalendarValueLast مع Change ID لالتقاط التحديثات فقط",
-      "كتابة CSV في مجلد MT5 Files يقرؤه nexus-news",
-      "اختبار: أوقف/شغّل EA وتأكد أن التحديثات تستأنف دون تكرار"
-     ]
-    },
-    {
-     "id": "T4.2",
-     "title": "قياس نطاق التاريخ المتاح لدى OneRoyal",
-     "status": "COMPLETED",
-     "evidence": "OneRoyal calendar history = 2026-08-19 → 2026-11-16 (~89 days); future events available via broker calendar (forward window enabled)",
-     "tests": [],
-     "details": [
-      "قياس أقدم تاريخ اقتصادي متاح لدى OneRoyal",
-      "توثيق التغطية: العملات، دقة الوقت، فجوات السنوات القديمة"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "P5",
-   "title": "nexus-economic كاملة",
-   "status": "COMPLETED",
-   "progress": 100,
-   "tasks": [
-    {
-     "id": "T5.1",
-     "title": "جداول economic_* + توحيد UTC + point-in-time",
-     "status": "COMPLETED",
-     "evidence": "real OneRoyal data: 432 events parsed; DB tables deferred (Redis/DuckDB wiring when stack resumes); CSV auto-sync in place",
-     "tests": [
-      "tests/test_data/test_nexus_economic.py (7)"
-     ],
-     "details": [
-      "جداول economic_events/economic_values مع تصنيف الأهمية",
-      "توحيد كل الأوقات إلى UTC مع حفظ المنطقة الأصلية",
-      "قاعدة point-in-time: الخصائص تستخدم فقط ما كان معروفاً لحظة الشمعة"
-     ]
-    },
-    {
-     "id": "T5.2",
-     "title": "خصائص الأحداث ومنع التسرب + ربطها بالشموع",
-     "status": "COMPLETED",
-     "evidence": "A2 news_sentinel gate: HIGH event within blackout window → AVOID verdict regardless of remote feed; env knobs NEXUS_ECONOMIC_BLACKOUT_MIN=30/AHEAD_MIN=90; failure-tolerant",
-     "tests": [
-      "tests/test_agents/test_local_economic_gate.py (3)",
-      "full suite 222 passed"
-     ],
-     "details": [
-      "خصائص: قرب حدث (دقائق)، أهمية، فجوة قبل/بعد الحدث",
-      "منع التسرب: ميزات الحدث لا تستخدم قيمته إلا بعد نشره",
-      "ربط الحدث بأقرب شمعة واختبار look-ahead آلي"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "P6",
-   "title": "إعادة تصميم Labels + إثراء الخصائص",
-   "status": "COMPLETED",
-   "progress": 100,
-   "tasks": [
-    {
-     "id": "T6.1",
-     "title": "Triple-barrier + آفاق 5/15/60 دقيقة + تكاليف داخل الهدف",
-     "status": "COMPLETED",
-     "evidence": "services/nexus_ml/labels.py: volatility-adaptive TP/SL from ATR, round-trip cost inside the target, ambiguous-bar policy, timeout dead-zone; multi_horizon_labels for 5/15/60min without mixing",
-     "tests": [
-      "tests/test_ml/test_labels.py (9)"
-     ],
-     "details": [
-      "تسمية Triple-barrier: SL/TP زمني أفقي",
-      "ثلاث آفاق: 5/15/60 دقيقة لكل شمعة",
-      "التكاليف (سبريد+انزلاق) داخل حساب الهدف — لا وهم ربح"
-     ]
-    },
-    {
-     "id": "T6.2",
-     "title": "اختبارات منع التسرب/look-ahead للخصائص",
-     "status": "COMPLETED",
-     "evidence": "tests: indicator values identical when future appended (no future leak); label at t unaffected by changes beyond its horizon window; rolling semantics past-only",
-     "tests": [
-      "tests/test_ml/test_no_leakage.py (3)",
-      "full suite 234 passed"
-     ],
-     "details": [
-      "اختبار: لا ميزة تحتاج مستقبلاً (shift صارم)",
-      "اختبار: التسمية عند الحاجز الزمني تعطي نفس النتيجة دائماً",
-      "اختبار: إعادة الحساب determinstic (نفس المدخل→نفس التسمية)"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "P7",
-   "title": "تدريب خط الأساس",
-   "status": "COMPLETED",
-   "progress": 100,
-   "tasks": [
-    {
-     "id": "T7.1",
-     "title": "XGBoost/LightGBM موثق قابل لإعادة الإنتاج",
-     "status": "COMPLETED",
-     "evidence": "scripts/train_baseline.py + docs/BASELINE_XAUUSD_h15.md/_h60.md + models_store/XAUUSD/baseline_h*/ — 8 folds monthly walk-forward each horizon, spec-based cost, class balance verified (39% up / 61% down); honest result: weak edge (acc 0.33-0.62, auc 0.46-0.65) — доcumented NOT deployment-ready",
-     "tests": [
-      "scripts/train_baseline.py run ×2",
-      "full suite 234 passed"
-     ],
-     "details": [
-      "XGBoost للاتجاه + LightGBM لنظام السوق",
-      "تدريب walk-forward شهري (6 أشهر تدريب/1 اختبار)",
-      "توثيق كامل: hyperparams، ميزات، تكاليف — قابل لإعادة الإنتاج",
-      "نتيجة صادقة موثقة: حافة ضعيفة، غير جاهزة للتشغيل الحقيقي"
-     ]
-    },
-    {
-     "id": "T7.2",
-     "title": "LSTM تدريجيًا بعد كفاية البيانات",
-     "status": "COMPLETED",
-     "evidence": "scripts/train_lstm.py (new): same production feature engine + triple-barrier h=60, sequences (11110,20,24) from NEXUS_TRAIN_DB copy, chronological val holdout — val_loss 0.6446, val_accuracy 0.6545. Saved models_store/XAUUSD/lstm_sequence.pt; nexus-ml restarted on :9003 → Ensemble load status {'xgboost':T,'lgbm_regime':T,'lstm':T,'anomaly':T,'rf_importance':T,'sentiment':F} = 5/6 (sentiment never existed). log: logs/train_lstm.log",
-     "tests": [
-      "nexus-ml /health shows models_loaded.lstm=true",
-      "logs/nexus-ml-restart.log ensemble status"
-     ],
-     "details": [
-      "A) إصلاح I-002: عند نافذة Redis أحادية الفئة → إعادة البناء من DuckDB التاريخية بدل إلغاء التدريب",
-      "B) بناء متتاليات (N,seq_len,24ميزة) من feature_names.json نفسها",
-      "C) تدريب LSTMSequenceModel مع holdout زمني (آخر شهر) — لا خلط زمني",
-      "D) الحفظ في models_store/XAUUSD/lstm_sequence.pt بصيغة ensemble.py",
-      "E) إعادة تشغيل nexus-ml → Ensemble 5/6 (بقى sentiment فقط غائباً)"
-     ]
-    },
-    {
-     "id": "T7.3",
-     "title": "تدريب ممتد 32 ضلبة + ضبط العتبة ورفع Recall",
-     "status": "COMPLETED",
-     "evidence": "scale_pos_weight added to XGBClassifier + per-fold threshold search 0.30–0.70 maximizing F1 (0.5 baseline kept for comparison). 32-fold extended rerun h=60: mean F1 0.30→0.469, mean recall 0.44→0.645 (at 0.5), mean precision 0.42, mean threshold 0.33. AUC unchanged by design (0.56). 5 folds still AUC<0.5 (F3,F4,F15,F19,F20) → unstable-market months flagged for review. docs/BASELINE_XAUUSD_h60.md regenerated; log logs/train_t73.log",
-     "tests": [
-      "extended 32-fold rerun completed",
-      "saved docs/BASELINE_XAUUSD_h60.md"
-     ],
-     "details": [
-      "ضبط threshold لكل ضلبة (شبكة 0.35–0.65) لرفع F1 لا الدقة فقط",
-      "scale_pos_weight / أوزان فئات لعلاج Recall المنخفض (I-009)",
-      "فحص الأضلاب AUC<0.5 (F4,F15,F19,F20): تسرب أم سوق غير مستقر؟",
-      "إعادة التدريب الممتد + مقارنة قبل/بعد في docs/BASELINE_XAUUSD_h60.md",
-      "pytest كاملة بعد أي تغيير على train_baseline.py"
-     ]
-    },
-    {
-     "id": "T7.4",
-     "title": "تثبيت مكتبات الميزات المتقدمة (I-008)",
-     "status": "COMPLETED",
-     "evidence": "pip install hurst antropy stumpy nolds ruptures into .venv (nolds 0.6.3 needed site-packages patch: resources.files('nolds') in datasets.py — upstream importlib.resources bug). nexus-features restarted on :9002 — zero 'not installed' warnings; entropy/regime-change/stumpy features now active. numpy 2.4.6 verified intact after reinstall.",
-     "tests": [
-      "all 5 packages import OK",
-      "nexus-features /health 200",
-      "no 'not installed' in logs/nexus-features-restart.log"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "P8",
-   "title": "Backtesting بتكاليف حقيقية",
-   "status": "COMPLETED",
-   "progress": 100,
-   "tasks": [
-    {
-     "id": "T8.1",
-     "title": "walk-forward صارم + مقاييس Profit Factor/DD/Sharpe",
-     "status": "COMPLETED",
-     "evidence": "scripts/backtest_strategy.py + docs/BACKTEST_XAUUSD_h60.md/_h15.md — OOS fold trades, lot sized from REAL broker spec (1% risk), half-spread+2pt slippage paid both sides; h60: PF 0.893@0.5, 0.899@0.55; h15 worse. Honest NEGATIVE result recorded (I-006)",
-     "tests": [
-      "full suite 234 passed"
-     ],
-     "details": [
-      "محاكاة تنفيذ صارمة: دخول بشمعة التالي (لا تنبؤ بالشمعة نفسها)",
-      "مقاييس: Profit Factor، MaxDD، Sharpe، عدد الصفقات لكل ضلبة",
-      "عتبة قبول: PF>1.15 بعد التكاليف وإلا لا دخول demo",
-      "الحالي: PF<1 بعد التكاليف في كل العتبات (I-006) — يُعاد القياس بعد T7.3"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "P9",
-   "title": "Decision Engine + Risk Engine منفصلان",
-   "status": "COMPLETED",
-   "progress": 100,
-   "tasks": [
-    {
-     "id": "T9.1",
-     "title": "فصل القرار عن التنبؤ + حدود مخاطرة قابلة للتعديل",
-     "status": "COMPLETED",
-     "evidence": "services/nexus_decision/__init__.py: 3 gates (economic via nexus_economic; regime via LGBM/ADX-fallback; conviction via env threshold) + sizing from real broker spec + stop validation; backtest --gated flag added; gated run PF 1.056 / +$4,327 / Sharpe 0.968 (h60 th=0.5) vs ungated PF 0.893",
-     "tests": [
-      "tests/test_shared/test_decision_engine.py (5)",
-      "tests/test_data/test_nexus_economic.py",
-      "full suite 239 passed"
-     ],
-     "details": [
-      "DecisionEngine: التنبؤ (احتمال) ≠ القرار (دخول/لا) ≠ الحجم (لوت)",
-      "حدود مخاطرة قابلة للتعديل: لليوم/للصفقة/للأسبوع من .env أو Config",
-      "بوابة القرار موصولة بمستهلك Redis في nexus-risk (تعمل الآن)"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "P14",
-   "title": "إتمام طبقة البيانات والتدريب — الخطة الرئيسية docs/PLAN_MASTER.md (T0→T10)",
-   "objective": "تنفيذ PLAN_MASTER بدقة: حماية → dedup → استيراد بيانات الوسيط (3 سنوات) → عقد البيانات → Dataset دائم → walk-forward موحد → تدريب صادق → Capabilities → بوابة قبول → shadow.",
-   "progress": 95,
-   "tasks": [
-    {
-     "id": "T14.0",
-     "status": "COMPLETED",
-     "title": "T0 الحماية (ق20 صفر)",
-     "details": [
-      "branch baseline",
-      "نسخ DB+Redis",
-      "خط أساس رقمي"
-     ],
-     "evidence": "docs/BASELINE_PRE_T14.json + data/backups/pre_T14/ (DB+SHA256+redis 59MB) + branch audit/remediation-baseline",
-     "tests": [
-      "نسخ بحجم غير صفري + hash"
-     ]
-    },
-    {
-     "id": "T14.1",
-     "status": "COMPLETED",
-     "title": "T1 dedup migration (41,127 مكرر)",
-     "details": [
-      "حذف مكررات الإنتاجية+train_copy",
-      "فهرس uq_ohlcv_bar + تحقق",
-      "اختبار رفض المكرر"
-     ],
-     "evidence": "dedup: production 115471->74344 (-41127), train_copy 114712->73736 (-40976); unique index uq_ohlcv_bar created+verified; tests/test_data/test_uq_ohlcv_bar.py 6/6 passed",
-     "tests": [
-      "pytest"
-     ]
-    },
-    {
-     "id": "T14.8",
-     "status": "COMPLETED",
-     "title": "T2 استيراد بيانات الوسيط (M15/H1/M5 + تِكات سبريد)",
-     "details": [
-      "M15 71,381 → H1 17,856 → M5 100k → عينة تِكات أسبوع",
-      "ON CONFLICT",
-      "مطابقة متداخلة 0.000%"
-     ],
-     "evidence": "docs/IMPORT_BROKER_T2.json: كل الفريمات مستوردة (XAUUSD 928,641 صف) — M15=71,381 / H1=17,856 / M5=100,000 مطابقة لتقرير REAL_DATA_AUDIT حرفياً + M1/M2/M3/M4/M6/M10/M12/M20/M30/H2/H3/H6/H8/H12/D1/W1/MN1. صفر مكررات عامة (فهرس T1 يحمي). تِكات: أسبوع 1,991,284 تيك في جدول ticks — سبريد حقيقي median 24 نقطة/avg 24.44/p95 28. إزاحة تصحيحية −3h لصفوف البث الحي القديمة (H1/M15/M5) لتوحيد الاصطلاح (displayed=وقت الملف). فروقات البث الحي مقابل الرسمي avg 0.07$ — الرسمي معتمد.",
-     "tests": [
-      "صفر مكررات + مطابقة"
-     ]
-    },
-    {
-     "id": "T14.2",
-     "status": "COMPLETED",
-     "title": "T3 عقد البيانات: bar_id + تحقق صارم + حارس سباق",
-     "details": [
-      "SET NX ex=30d",
-      "high≥max(open,close)",
-      "حارس timestamp"
-     ],
-     "evidence": "shared/bar_contract.py (bar_id+validate_ohlcv_bar+race_guard+SET NX EX 30d) wired in nexus-data publisher, nexus-features consumer, nexus-ml history dedup; tests/test_data/test_bar_contract.py 15/15; full suite 265 passed",
-     "tests": [
-      "replay=عينة واحدة"
-     ]
-    },
-    {
-     "id": "T14.3",
-     "status": "COMPLETED",
-     "title": "T4 عقد Labels: HORIZON + توزيع log + حارس توازن",
-     "details": [
-      "اختبار unit ق19.7"
-     ],
-     "evidence": "shared/label_contract.py (HORIZON موثق + future_return + ق19.7 validate + assert_class_minimum 500 + drop_last_horizon) wired in scripts/train_traders_clean.py + daily distribution log in nexus-ml; tests/test_ml/test_label_contract.py 14/14; full 279 passed",
-     "tests": [
-      "اختبار مؤتمت"
-     ]
-    },
-    {
-     "id": "T14.5",
-     "status": "COMPLETED",
-     "title": "T5 sample_weight بدل التكرار + trade_id idempotency",
-     "details": [
-      "outcomes 5×→وزن 5.0",
-      "آخر500 2×→وزن 2.0"
-     ],
-     "evidence": "traders_api._fetch_training_data يعيد sample_weight (1/2/5) بدل تكرار 5x/2x — تحقق اختباراً: 613 صف فريدة بأوزان 110/500/3؛ trade_id idempotency في trade_memory؛ ml_trader.fit(sample_weight) + DL weighted loss",
-     "tests": [
-      "لا نسخ مكررة"
-     ]
-    },
-    {
-     "id": "T14.6a",
-     "status": "COMPLETED",
-     "title": "T6 Dataset دائم: جدول training_dataset (dataset_id+hash+split محفوظ)",
-     "details": [
-      "builder سكربت",
-      "split 70/15/15 زمني محفوظ",
-      "نوافذ لا تعبر الحدود"
-     ],
-     "evidence": "جدول training_dataset في nexus.duckdb: M5=98,911 (ds_34e6e945) + M15=33,000 (ds_f5c1e132) + H1=8,253 (ds_40d7528b) — split 70/15/15 زمني محفوظ + feature_schema_hash=9b7d7742 + dataset_id حتمي (إعادة بناء=نفس الأرقام، تحقق مزدوج). builder: scripts/build_training_dataset.py. tests/test_ml/test_training_dataset.py 2/2",
-     "tests": [
-      "إعادة بناء = نفس الأرقام"
-     ]
-    },
-    {
-     "id": "T14.6b",
-     "status": "COMPLETED",
-     "title": "T7 Walk-forward موحد: timestamps حقيقية + توحيد مسار traders/train",
-     "details": [
-      "_fetch_training_data تعيد timestamps",
-      "نافذة متحركة زمنياً",
-      "قراءة من T6"
-     ],
-     "evidence": "T7: _fetch_training_data (main.py) timestamps حقيقية من bar_timestamp; WalkForwardTrainer بذرة 42 + فولز زمنية صارمة (اختبار val>train); المسار الموحد: traders يقرأ من training_dataset أولاً (_load_dataset_training_data) مع أعمدة OHLCV لـSL/TP — fallback Redis. tests/test_ml/test_walkforward_unified.py 3/3; full 286",
-     "tests": [
-      "نفس الرقم لنفس dataset_id"
-     ]
-    },
-    {
-     "id": "T14.6c",
-     "status": "COMPLETED",
-     "title": "T8 تدريب صادق شامل: ML+DL+RL نظيف + baseline + metadata كاملة + HMM حقيقي",
-     "details": [
-      "train/val/test منفصلة في status",
-      "بذرة 42",
-      "rl نظيف (268→كامل)",
-      "HMM وسم+retrain"
-     ],
-     "evidence": "T8: تدريب صادق شامل على M5 dataset (ds_34e6e945, 69,237 train): ML train/val/test = 0.700/0.508/0.505، DL = 0.493/0.506/0.511، RL نظيف PPO على train — baseline test: majority 0.511/last-dir 0.496 (ML test ≈ baseline — لا حافة، نتيجة صادقة). metadata كاملة في models_store/XAUUSD/traders_metadata.json. إعادة التشغيل: فرق 0.000 (بذرة 42). HMM أعيد تدريبه على 100k شمعة حقيقية (is_synthetic=False) + بوابة رفض synthetic في live إلا بـNEXUS_ALLOW_SYNTHETIC_HMM=1. logs/train_honest_t8_m5.log",
-     "tests": [
-      "فرق <0.02 بين تشغيلين"
-     ]
-    },
-    {
-     "id": "T14.7",
-     "status": "COMPLETED",
-     "title": "T9 Capabilities + واجهة نظيفة + NEXUS_DATA_URL موحد",
-     "details": [
-      "defined≠loaded≠used_live",
-      "زر LogOut/Mod",
-      "حذف المهجور",
-      "عقد trades كامل"
-     ],
-     "evidence": "T9: /api/capabilities (defined≠loaded≠used_live بدليل ملفات/metadata) + صفحة /dashboard/capabilities في القائمة؛ NEXUS_DATA_URL مركزي shared/service_urls.py + فحص startup fail-fast في nexus-api/features (ق19.6)؛ ohlcv-source هو المصدر الوحيد (F-06)؛ زر LogOut أُزيل + زر Mod أُزيل (executor بلا تعديل SL/TP)؛ حذف المهجور ModeSelector/NeonGauge/PulseIndicator/NeonBadge؛ عقد trades الكامل {trades,total,page,page_size} في الاختبار؛ tsc نظيف؛ 286 passed",
-     "tests": [
-      "ق21 endpoints 200"
-     ]
-    },
-    {
-     "id": "T14.9",
-     "status": "COMPLETED",
-     "title": "T10 بوابة قبول ق21 + shadow mode (آلية shadow_trades الموجودة)",
-     "details": [
-      "قائمة موثقة بنداً-بنداً",
-      "shadow-only + baseline",
-      "kill switch فعلي",
-      "نموذج واحد بعد القبول"
-     ],
-     "evidence": "docs/ACCEPTANCE_Q21.md (كل بند بدليل) + وضع SHADOW رسمي + بوابة executor shadow-only + دورة shadow كاملة (docs/SHADOW_CYCLE.json: لا نموذج يجتاز baseline — لا تفعيل، بقاء shadow) + kill switch فعلي 200 (اختبار)",
-     "tests": [
-      "قائمة 21 موقعة"
-     ]
-    }
-   ],
-   "acceptance": "ق21 موقعة بالأدلة → shadow اجتاز دورة → نموذج واحد معتمد → P10."
-  },
-  {
-   "id": "P10",
-   "title": "Demo على OneRoyal",
-   "status": "NOT_STARTED",
-   "progress": 0,
-   "tasks": [
-    {
-     "id": "T10.1",
-     "title": "تشغيل demo + مراقبة انزلاق وأداء",
-     "status": "NOT_STARTED",
-     "evidence": null,
-     "tests": [],
-     "details": [
-      "تفعيل حساب demo لدى OneRoyal وتوصيل MT5",
-      "تفعيل حد خسارة يومية إلزامي أولاً (درس I-007: DD −$9.6k على $10k)",
-      "تشغيل أسبوعين: مراقبة الانزلاق الفعلي مقابل المفترض",
-      "مراجعة يومية لـ PF/DD/Sharpe من shashة Analytics",
-      "تسوية T3.1 الحية مع أول جلسة فعلية"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "P11",
-   "title": "PPO ومحاكي واقعي",
-   "status": "DEFERRED",
-   "progress": 0,
-   "tasks": [
-    {
-     "id": "T11.1",
-     "title": "مؤجل حتى نجاح P7–P10",
-     "status": "DEFERRED",
-     "evidence": "deferral decision D-002",
-     "tests": [],
-     "details": [
-      "تدريب PPO فقط بعد إثبات PF>1 من P7–P10",
-      "بيئة محاكاة بنفس التكاليف الفعلية",
-      "مقارنة RL ضد النموذج الأساسي — لا تبنٍّ إلا بتفوق واضح"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "P12",
-   "title": "واجهة الـEnsemble الكاملة في الداشبورد (6 نماذج)",
-   "status": "COMPLETED",
-   "progress": 100,
-   "tasks": [
-    {
-     "id": "T12.1",
-     "title": "تبويب LSTM حي بجوار النماذج الحالية",
-     "status": "COMPLETED",
-     "evidence": "dashboard /dashboard/models: new LSTM tab (5th) wired to GET /api/ml/ensemble/lstm (nexus-ml) via nexus-api proxy — shows model_path, train metrics (val_acc 0.655), architecture hparams, and latest LIVE signal built from the last-20-bar feature history aligned to feature_names.json. Bonus fix: main /api/ml/predict now passes the sequence so LSTM actually votes in the ensemble (was silently skipped before).",
-     "tests": [
-      "curl 9000/api/ml/ensemble/lstm → fitted:true + latest_signal DOWN p=0.3465",
-      "next build OK",
-      "dashboard:200"
-     ]
-    },
-    {
-     "id": "T12.2",
-     "title": "تبويب Sentiment (العنصر السادس) بحالة Disabled",
-     "status": "COMPLETED",
-     "evidence": "6th tab 'Sentiment' shows explicit Disabled/Not-Configured state from GET /api/ml/ensemble/sentiment (configured:false + reason), plus planned-wiring notes for P10+. No model file exists yet — honest state, not a placeholder success.",
-     "tests": [
-      "curl 9000/api/ml/ensemble/sentiment → configured:false",
-      "next build OK"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "P13",
-   "title": "تنفيذ إصلاحات التقرير الجنائي الخارجي (F-01→F-08)",
-   "status": "IN_PROGRESS",
-   "progress": 85,
-   "tasks": [
-    {
-     "id": "T13.1",
-     "title": "F-01: labels مستقبلية بدل الماضية",
-     "status": "COMPLETED",
-     "evidence": "nexus_ml/main.py: pending-record design — record parked per (symbol,timeframe), pushed to history ONLY after next bar close arrives; label=1 if close[t+1]>close[t], future_close+horizon_bars=1 stored. Verified live: history carries label + future_close.",
-     "tests": []
-    },
-    {
-     "id": "T13.2",
-     "title": "F-02: OHLCV كامل في سجلات التدريب",
-     "status": "COMPLETED",
-     "evidence": "FeatureEvent now carries raw ohlcv + cache payload includes ohlcv; nexus_ml extracts flattened ohlcv.* keys. Live records show real O/H/L/C/V (was zeros — explains bogus SL=2500/TP=5000).",
-     "tests": []
-    },
-    {
-     "id": "T13.3",
-     "title": "F-03: تقسيم زمني DL + scaler على train فقط",
-     "status": "COMPLETED",
-     "evidence": "dl_trader.py: random_split removed → 80/20 chronological split; scaler fitted on train slice only; oversampling moved AFTER split (train only).",
-     "tests": []
-    },
-    {
-     "id": "T13.4",
-     "title": "RL lifecycle: _records/_opened_at + ترتيب TRAIL",
-     "status": "COMPLETED",
-     "evidence": "traders_api.py uses mem._trades + rec.closed_at (lifecycle PPO retrain un-broken); rl_lifecycle.py TRAIL_SL_1ATR checked before MOVE_SL_BREAKEVEN (was unreachable).",
-     "tests": []
-    },
-    {
-     "id": "T13.5",
-     "title": "F-05: إصلاح endpoints ميتة في الواجهة",
-     "status": "COMPLETED",
-     "evidence": "GatewayDiagnostic: /api/trade-memory/metrics→/api/intelligence/trade-memory, /api/settings→/api/config/risk (both 200). Login + ManualTradePanel: مؤجلان بقرار المستخدم.",
-     "tests": []
-    },
-    {
-     "id": "T13.6",
-     "title": "F-04 جزئياً: dedup ohlcv في DuckDB",
-     "status": "COMPLETED",
-     "evidence": "unique index uq_ohlcv_bar(symbol,timeframe,timestamp) + insert ON CONFLICT DO UPDATE (idempotent). Redis bar dedup + sample_weight: لم يُنفذ بعد.",
-     "tests": []
-    },
-    {
-     "id": "T13.7",
-     "title": "Analytics: ربط حي بدل Placeholders",
-     "status": "COMPLETED",
-     "evidence": "analytics/page.tsx rebuilt: live /api/performance + equity-curve + daily + by-session + by-symbol + drawdown-from-peak SVG (was $0.00 static).",
-     "tests": []
-    },
-    {
-     "id": "T13.8",
-     "title": "F-06/F-07 + shadow mode قبل أي تداول حي",
-     "status": "IN_PROGRESS",
-     "evidence": "F-07 DONE: tests/test_api/test_routers.py rewritten — real contract tests (schema-pinned, 404 = failure), including dead-route guards for /api/settings, /api/trade-memory/metrics, /api/v2/auth/login. F-06 DONE: new GET /api/data/ohlcv-source/{symbol}/{timeframe} returns explicit source (duckdb|mt5_live|synthetic|none) — live verified source=duckdb. Training history PURGED with backup (data/train_history_backup_pre_clean_20261118.jsonl, 10k poisoned-label records) — clean slate accumulating correct future labels. Daily trade limit raised 5→30 + reset-day by user decision for faster sample collection. Remaining: Redis bar_id dedup, shadow-mode acceptance window before P10.",
-     "tests": [
-      "pytest 11/11 passed",
-      "ohlcv-source endpoint 200 source=duckdb",
-      "clean records verified label+future_close+OHLCV"
-     ]
-    }
-   ]
-  },
-  {
-   "id": "P15",
-   "title": "مراجعة شاشة المتابعة للتطوير — Dashboard Monitoring Review (2026-11-20)",
-   "status": "COMPLETED",
-   "progress": 100,
-   "tasks": [
-    {
-     "id": "T15.0",
-     "title": "تنفيذ المراجعة نفسها وتوثيق النتائج (الشاشة الرئيسية + ML + Analytics + Data-Import)",
-     "status": "COMPLETED",
-     "evidence": "مراجعة حية أثناء التشغيل: النظام يعمل بلا تداول (WATCH/REJECT طبيعي) — النوافذ كلها متصلة بـAPIs حية، لكن ثمانية فجوات عرض/شفافية موثقة أدناه",
-     "details": [
-      "الواجهة سليمة بنيوياً: كل نافذة تقرأ من endpoint حي (تحقق فعلي) — لا شاشات ميتة.",
-      "الفجوة 1: الشاشة الرئيسية لا تُظهر حالة 'shadow-only / لا نموذج معتمد' — المستخدم قد يظن النظام يتداول فعلاً (صفحة Capabilities تعرفها لكنها بعيدة).",
-      "الفجوة 2: سجل الأخبار يعرض 'WATCH conv=88% risk=REJECT' كل 10 ثوانٍ دون سبب الرفض (risk_reasoning يصل فارغاً من الـAPI).",
-      "الفجوة 3: Recent Signals يعرض نفس الإشارة مكررة عدة صفوف (نفس الشمعة تُعاد) — يحتاج dedup بـbar_id.",
-      "الفجوة 4: Analytics تعرض PF 87.54 وWin 6667% من 3 صفقات فقط — بلا أي تحذير حجم عينة (مضلل للفحص اليدوي).",
-      "الفجوة 5: صفحة ML كل مقاييسها 0.00 لأن Backtest الاقتصادي غير مربوط بالواجهة بعد (الممر الموثق في بحث الحافة).",
-      "الفجوة 6: Data-Import يعرض كل الفريمات 'لم يُستورد' رغم 1,032,947 صف فعلي في القاعدة — السجل يقرأ Redis backfill فقط، ومحاولة استيراد اليوم 16:16UTC فشلت بصمت 'duckdb insert failed' في كل الفريمات.",
-      "الفجوة 7: وضع النظام (paper/shadow) يُحفظ بـTTL 24 ساعة في Redis — ينسحب تلقائياً بعد يوم دون إشعار في الواجهة.",
-      "الفجوة 8: انقطاع MT5 worker لا يظهر كإنذار واضح في الشاشة الرئيسية (حدث مرة في جلسة 19/11)."
-     ]
-    },
-    {
-     "id": "T15.1",
-     "title": "شارة حالة صادقة دائمة في الشاشة الرئيسية: SHADOW-ONLY — لا نموذج معتمد (تختفي فقط بعد دورة قبول ناجحة)",
-     "status": "COMPLETED",
-     "evidence": "HonestStatusBanner في الشاشة الرئيسية — تقرأ /api/system/mode وتُظهر SHADOW/PAPER-ONLY مع شروط التفعيل الثلاثة"
-    },
-    {
-     "id": "T15.2",
-     "title": "إظهار سبب الرفض/التخفيض بجانب كل قرار WATCH (تمرير risk_reasoning وسبب العتبة 110 للواجهة)",
-     "status": "COMPLETED",
-     "evidence": "nexus_agents/main.py: risk_reasoning يُبنى للحكم غير BUY/SELL — تحقق حي: \"لا تنفيذ — الحكم WATCH (قناعة 40%)\""
-    },
-    {
-     "id": "T15.3",
-     "title": "Dedup لإشارات Recent Signals بـbar_id (عقد T3 موجود — يبلى في الواجهة فقط)",
-     "status": "COMPLETED",
-     "evidence": "ml-models page: dedup بـ(direction,conf,sl,tp,timestamp) — تsc نظيف"
-    },
-    {
-     "id": "T15.4",
-     "title": "تحذير حجم عينة في Analytics: أي مقياس محسوب من <30 صفقة يعرض وسم 'عينة غير كافية'",
-     "status": "COMPLETED",
-     "evidence": "Analytics: شريط ذهبي \"عينة غير كافية\" لأي مقياس من <30 صفقة"
-    },
-    {
-     "id": "T15.5",
-     "title": "ربط Backtest اقتصادي (PF/Equity) بمقاييس صفحة ML بدل خانات 0.00 الفارغة",
-     "status": "COMPLETED",
-     "evidence": "POST/GET /api/ml/traders/economic-backtest (تشغيل backtest_strategy.py --gated بالخلفية) + بطاقة Economic Backtest في صفحة ML تعرض PF/Win/Trades/DD بعد التكاليف"
-    },
-    {
-     "id": "T15.6",
-     "title": "إصلاح Data-Import: مزامنة السجل مع القاعدة الفعلية + إظهار خطأ الاستيراد المكتوم 'duckdb insert failed' بدل الصمت",
-     "status": "COMPLETED",
-     "evidence": "insert_batch ON CONFLICT (نهاية الفشل المكتوم) · registry يدمج إحصاء القاعدة الفعلية — تحقق حي: 1,002,217 صف/21 فريماً · اتصالات api read_only صارت ephemeral (نهاية حرب قفل data/api عند إعادة الإقلاع)"
-    },
-    {
-     "id": "T15.7",
-     "title": "إشعار انتهاء TTL لوضع الجلسة (بعد 24 ساعة) مع زر إعادة تفعيل من الشاشة",
-     "status": "COMPLETED",
-     "evidence": "/api/system/mode يُرجع session_ttl_sec + الشارة تعرض \"انسحاب الوضع خلال ~N ساعة\""
-    },
-    {
-     "id": "T15.8",
-     "title": "إنذار مرئي عند انقطاع MT5 worker + عداد إعادة الاتصال في الشاشة الرئيسية",
-     "status": "COMPLETED",
-     "evidence": "خلفي: إصلاح شرط إعادة الاتصال المستحيل + عدادات disconnect_count/last_disconnect/last_recovered في /health · مرئي: MT5StatusBadge في رأس الشاشة (متصل/منقطع-إعادة تلقائية + عدد الانقطاعات + تاريخ آخر استرداد)"
-    }
-   ]
-  },
-  {
-   "id": "P16",
-   "title": "شاشة الأخبار والتقويم الاقتصادي — مصدر MT5 + سجل تاريخي مرتبط بالشموع (2026-11-20)",
-   "status": "IN_PROGRESS",
-   "progress": 87,
-   "tasks": [
-    {
-     "id": "T16.0",
-     "title": "تشخيص شاشة الأخبار: البطاقات العليا كانت بيانات وهمية مكتوبة في الكود (MOCK_NEWS — تواريخ مايو = '197d ago') والتقويم الحي (126 حدثاً) يختفي تحت فلتر XAU لأنه أسفل الشاشة",
-     "status": "COMPLETED",
-     "evidence": "فحص الكود + السجلات: calendar_poll_ok count=126 كل 5 دقائق · mock fallback في NewsFeed.tsx"
-    },
-    {
-     "id": "T16.1",
-     "title": "وحدة قراءة تقويم MT5 (services/nexus_news/mt5_calendar.py): ملف الموديل MQ5 → CalendarEvent بلا تعديل حقول + حلقة إعادة قراءة كل 5 دقائق",
-     "status": "COMPLETED",
-     "evidence": "mt5_calendar.py جديد · 432 حدثاً في data/economic/nexus_economic_events.csv (OneRoyal)"
-    },
-    {
-     "id": "T16.2",
-     "title": "الواجهة: التقويم أعلى الشاشة بنفس نمطية بطاقات الأخبار (impact/عملة/ACT/F/P/عدّاد) + حذف MOCK كلياً + فلتر XAU يُطابَق بـUSD",
-     "status": "COMPLETED",
-     "evidence": "NewsFeed.tsx · tsc نظيف"
-    },
-    {
-     "id": "T16.3",
-     "title": "توصيل /api/news/calendar بسجل ماضي (history_hours) عبر بوابة 9000",
-     "status": "COMPLETED",
-     "evidence": "routers/news.py + main.py"
-    },
-    {
-     "id": "T16.4",
-     "title": "استيراد تاريخي أوسع: إعادة ضبط EA على MT5 (InpDaysBack≥365 · InpCurrencies=USD,EUR,GBP,JPY,CHF,AUD,CAD,NZD) — يحتاج إجراء من صاحب المشروع على المنصة",
-     "status": "COMPLETED",
-     "evidence": "EA أُعيد ضبطه: InpDaysBack=365 · 8 عملات — deep import نجح: 12,613 صف (892 حدثاً فريداً) المدى 2025-11-21→2027-01-21 · مزامنة كاملة للقاعدة + sync تلقائي من Common/Files مع قارئ متسامح الترميز"
-    },
-    {
-     "id": "T16.5",
-     "title": "جدول economic_events في DuckDB (time_utc/impact/actual/forecast/previous/surprise) مع فهرس زمني",
-     "status": "COMPLETED",
-     "evidence": "جدول economic_events (115 حدثاً) + مزامنة تلقائية 5د + /api/data/economic/{events,stats}"
-    },
-    {
-     "id": "T16.6",
-     "title": "ربط الأحداث بالشموع التاريخية: ميزات قبل/بعد الحدث (دقائق لأقرب حدث عالي، مفاجأة actual-forecast، عدد أحداث 24س) في builder التدريب",
-     "status": "COMPLETED",
-     "evidence": "builder --with-economic: 3 ميزات سياق حدثي (min_to_next_high/surprise_24h/events_24h)"
-    },
-    {
-     "id": "T16.7",
-     "title": "إعادة بناء dataset بالميزات الإخبارية (feature_schema_hash جديد تلقائياً) + مقارنة ML قبل/بعد على نفس split — الحكم يبقى PF خارج العينة",
-     "status": "COMPLETED",
-     "evidence": "إعادة تدريب صادقة على ds_bf6bab9b (ميزات حقيقية 28): test 0.5631 < baseline 0.6026/0.7314 — 8/8 تحت baseline · السياق الحدثي وحده لا يكفي → المسار الميتا-ليبلينغ"
-    }
-   ]
-  }
- ],
- "open_issues": [
-  {
-   "id": "I-001",
-   "issue": "MT5 provider intermittently disconnects; auto-reconnect works but publisher logs bursts of failures",
-   "severity": "low"
-  },
-  {
-   "id": "I-002",
-   "issue": "LSTM training skipped: single label class in window",
-   "severity": "medium"
-  },
-  {
-   "id": "I-003",
-   "issue": "PPO weights superficial (win_rate=0) — unusable",
-   "severity": "low",
-   "linked": "P11"
-  },
-  {
-   "id": "I-004",
-   "issue": "copy_rates_range rejected by broker for far dates on low TFs — hybrid fallback in place",
-   "severity": "low"
-  },
-  {
-   "id": "I-005",
-   "issue": "Tick history beyond ~60-90d unavailable/times out; must chunk <=30d. Volume=0, last=0 (OTC CFD — no real volume/last)",
-   "severity": "medium"
-  },
-  {
-   "id": "I-006",
-   "issue": "Strategy PF<1 after costs at all thresholds — no tradable edge yet; regime-gating and higher-conviction-only trading are the levers before any live consideration",
-   "severity": "high"
-  },
-  {
-   "id": "I-007",
-   "issue": "DAILY LOSS CAP STATUS 2026-11-18: circuit breaker 'daily_loss_limit' with max_daily_loss_pct=5.0 ($5k/day on $100k) exists and is armed (triggered=false, live-armed in /api/risk/status). Paper session closed 1 winning trade +$666.52 → balance $101,231. The original DD concern came from backtest overtrading; the cap now bounds any repeat. Still open: verify the cap fires end-to-end during P10 demo.",
-   "severity": "high"
-  },
-  {
-   "id": "I-009",
-   "severity": "medium",
-   "issue": "Extended baseline h=60: recall very low in many folds (0.007-0.25) — model too conservative on 'up' class; needs threshold tuning / class weights; folds with AUC<0.5 (F4,F15,F19,F20) worse than random"
-  },
-  {
-   "id": "I-010",
-   "severity": "medium",
-   "issue": "LSTM file missing: models_store/XAUUSD/lstm_sequence.pt — ensemble loads 4/6 models (sentiment also absent); related to I-002 single-label window"
-  },
-  {
-   "id": "I-011",
-   "severity": "high",
-   "issue": "RESOLVED 2026-11-17 21:41: Root cause of stale dashboard numbers found — broker renamed MT5 symbol to XAUUSDs (terminal restart exposed it); added MT5_SYMBOL_ALIASES=XAUUSD=XAUUSDs to .env, restarted nexus-data (mt5:true) + nexus-features; features flowing live again (was frozen 28h since 2026-11-16 16:49). Also fixed: regime was only published inside autonomous cycle — closed sessions (SYDNEY etc.) starved it; now published every cycle regardless (traders_api.py). HMM now live TRENDING_BEAR conf 1.0",
-   "tests": [
-    "/health 9001 mt5:true",
-    "/api/regime/current source=hmm conf=1.0",
-    "feature history ts fresh",
-    "/api/ml/predict individual_scores now includes lstm vote"
-   ]
-  },
-  {
-   "id": "I-012",
-   "severity": "medium",
-   "issue": "DECIDED 2026-11-18: keep llama3.2:3b — best local model fitting the CPU-only machine (full agent debate completes; qwen2.5:0.5b weaker; cloud key optional later). Console verified: full LLM analyses + Bear 97/Bull 92 debate + verdicts render in Agent Console."
-  },
-  {
-   "id": "I-013",
-   "severity": "medium",
-   "issue": "RESOLVED 2026-11-18 14:00: F-01 accumulation stalled because 'close' is deliberately excluded from feature dicts — label code read close=0 and the guard blocked all pushes. Fix: close now read from raw ohlcv in the event (ohlcv.close). Live verified: training history advances in real time with label+future_close+full OHLCV.",
-   "tests": [
-    "history records 13:32:56/13:34:09 with correct labels + full OHLCV"
-   ]
-  },
-  {
-   "id": "I-014",
-   "severity": "info",
-   "issue": "Retrain gate: ML/DL traders must be retrained ONLY after ≥1,000 clean-label records accumulate (~6-8h of live flow at current rate). Old 10k records archived with WRONG (past-looking) labels — never mix them back. Then verify honest metrics via the fixed DL split (F-03) before any P10 verdict.",
-   "tests": []
-  },
-  {
-   "id": "I-015",
-   "severity": "info",
-   "issue": "RESOLVED 2026-11-18: clean retrain complete with fixed seed (42) — ML: direction_train_acc 0.809, SL/TP MAE real pips 1.67/3.33 (was 864/1729 from zero-OHLCV era). DL: honest val_acc 0.746, chronological 80/20 + train-only scaler (was 0.967 inflated by random_split leakage). 19,217/19,207 point-in-time rows from duckdb via production engine. Auto-retrain callback gated: NEXUS_AUTO_RETRAIN_MIN_RECORDS=1000 — small-window overwrites blocked. Traders live-verified: samples 19217/19207 in /api/ml/traders/status.",
-   "tests": [
-    "health 200 models 5/6",
-    "traders/status samples 19217|19207",
-    "seed reproducibility: two runs 0.746/0.755 (±0.01)"
-   ]
-  },
-  {
-   "id": "I-016",
-   "severity": "high",
-   "issue": "DATA LAYER NOT CLOSED (user decision 2026-11-18 evening): finish data foundation BEFORE trusting any training metrics. Audit sections 18/20/21/22 items still open: dedup migration (index may not exist in prod), bar_id dedup across layers, feature recompute race, incomplete history (only ~2k M5 bars), walk-forward timestamps, HMM synthetic regime. New phase P14 created to close all of it; retrain + shadow mode gated on P14 acceptance.",
-   "tests": []
-  },
-  {
-   "id": "I-017",
-   "severity": "info",
-   "issue": "PAUSED 2026-11-18 23:20 — user reviewing. All app services stopped (ports 9000-9008 + dashboard). MT5 terminal64 + Redis (WSL) + Ollama still running, harmless. Resume: follow RESUME_STATE.md, start at P14/T14.0. Note: nexus-data takes ~60-90s to start — don't kill during warmup.",
-   "tests": []
-  },
-  {
-   "id": "I-018",
-   "severity": "high",
-   "issue": "AUDIT FINDINGS 2026-11-18 (database_model_data_audit.txt/.json): production ohlcv has 41,127/115,471 duplicates (35.6%) — uq_ohlcv_bar index NOT actually created (T14.1 max priority, no training on DB before dedup). rl_ppo.pkl stuck at 268-sample window (needs clean retrain in T14.6 — current clean script covers ml+dl only). shadow_trades mechanism already exists in Redis (pending=3/resolved=12) — useful for phase-4 shadow mode. Live link VERIFIED: 4 trades strategy=automl, net +$2,048.07. Full reply to audit written: docs/REPLY_TO_AUDIT.md.",
-   "tests": [
-    "audit read-only scripts/audit_readonly_v2.py"
-   ]
-  },
-  {
-   "id": "I-019",
-   "severity": "info",
-   "issue": "REAL DATA RECEIVED 2026-11-19 (C:/Users/rd66/Downloads/بيانات حقيقيه): official MT5 export of XAUUSDs from our own broker (OneRoyal). 3 YEARS of H1 (17,856 bars) and M15 (71,381 bars), M5 17 months (100k capped), ticks 4GB (9 months Bid/Ask for real spread). Zero OHLC errors, zero duplicates. TICKVOL zero in old bars (~54%) — treat volume as optional feature. This REPLACES old Z-DB as T14.8 primary import source. Report: docs/REAL_DATA_AUDIT.md.",
-   "tests": [
-    "docs/REAL_DATA_AUDIT.md",
-    "twice-verified OHLC logic (incl. Daily/Weekly/Monthly column-offset false positive corrected)"
-   ]
-  },
-  {
-   "id": "I-016",
-   "issue": "Data-Import: محاولة الاستيراد 2026-11-20 16:16UTC فشلت بصمت 'duckdb insert failed' في كل الفريمات — خطأ مكتوم يحتاج تشخيصاً (يظهر في registry/XAUUSD)",
-   "severity": "medium"
-  },
-  {
-   "id": "I-017",
-   "issue": "Recent Signals في الشاشة الرئيسية يعرض إشارات مكررة لنفس الشمعة — عرض الواجهة لا يستفيد من عقد bar_id",
-   "severity": "medium"
-  }
- ],
- "decisions": [
-  {
-   "id": "D-001",
-   "date": "2026-11-16",
-   "decision": "Phase order approved by owner; local LLM (Ollama llama3.2:3b) for agents; no paid services",
-   "status": "APPROVED"
-  },
-  {
-   "id": "D-002",
-   "date": "2026-11-16",
-   "decision": "PPO deferred until simulator + validated baseline models",
-   "status": "APPROVED"
-  },
-  {
-   "id": "D-003",
-   "date": "2026-11-16",
-   "decision": "Incremental import registry (never re-download candles); 5000 bars/run cap",
-   "status": "APPROVED"
-  },
-  {
-   "id": "D-005",
-   "date": "2026-11-16",
-   "decision": "Full tick backfill DEFERRED: candle history (10 months) sufficient for M5+ training; ticks reserved for later spread/slippage modeling in 30d chunks",
-   "status": "APPROVED"
-  },
-  {
-   "id": "D-006",
-   "date": "2026-11-16",
-   "decision": "nexus-economic implemented as a Python library (services/nexus_economic) consumed by existing services rather than a new microservice — honors 'no new service before checking existing ones'",
-   "status": "APPROVED"
-  },
-  {
-   "id": "D-007",
-   "date": "2026-11-16",
-   "decision": "Regime gating (TRENDING-only, ADX>=20 fallback / LGBM model) is mandatory in the decision path — ungated strategy is unprofitable (PF 0.89); proven by paired backtest docs/BACKTEST_XAUUSD_h60_gated.md vs _h60.md",
-   "status": "APPROVED"
-  },
-  {
-   "id": "D-008",
-   "date": "2026-11-16",
-   "decision": "Owner granted full autonomy: no per-step approvals; proceed through plan completion (Dukascopy P8.5 + P10 demo) until done",
-   "status": "APPROVED"
-  },
-  {
-   "id": "D-009",
-   "date": "2026-11-16",
-   "decision": "Dukascopy scheduled as P8.5 (after live integration): separate ohlcv_ext table with source identity, quality checks, no price-string mixing — per master prompt §4.2",
-   "status": "APPROVED"
-  },
-  {
-   "id": "D-010",
-   "date": "2026-11-17",
-   "decision": "Training reads DB via NEXUS_TRAIN_DB (sidecopy train_copy.duckdb) so training and live nexus-data never contend for the duckdb file lock",
-   "status": "ADOPTED"
-  }
- ]
+  ]
 }

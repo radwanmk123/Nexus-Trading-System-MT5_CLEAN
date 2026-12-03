@@ -1,0 +1,66 @@
+{
+  "editorial": {
+    "nameAr": "يمن سمارت الكلاسيكي",
+    "nameEn": "Yemen Smart Editorial",
+    "tokens": {
+      "--ink": "#17383c",
+      "--muted": "#546965",
+      "--paper": "#f5f3eb",
+      "--panel": "#fffdf7",
+      "--edge": "#ced4c8",
+      "--pine": "#164844",
+      "--green": "#08665d",
+      "--royal": "#164c65",
+      "--rust": "#9e4234",
+      "--gold": "#bc8448"
+    }
+  },
+  "midnight": {
+    "nameAr": "الليلي الداكن",
+    "nameEn": "Midnight Obsidian",
+    "tokens": {
+      "--ink": "#e8f2ee",
+      "--muted": "#9bb7b0",
+      "--paper": "#0b1a1f",
+      "--panel": "#11262c",
+      "--edge": "#254952",
+      "--pine": "#0d2228",
+      "--green": "#34c5be",
+      "--royal": "#6db3d9",
+      "--rust": "#ef987e",
+      "--gold": "#edd5a7"
+    }
+  },
+  "emerald": {
+    "nameAr": "الزمردي المؤسسي",
+    "nameEn": "Emerald Institutional",
+    "tokens": {
+      "--ink": "#102a25",
+      "--muted": "#4b6860",
+      "--paper": "#eaf2ef",
+      "--panel": "#ffffff",
+      "--edge": "#bfd2ca",
+      "--pine": "#0c4d41",
+      "--green": "#067a63",
+      "--royal": "#145674",
+      "--rust": "#b13e31",
+      "--gold": "#b97728"
+    }
+  },
+  "sandstone": {
+    "nameAr": "الرملي الصنعاني الدافئ",
+    "nameEn": "Sanaa Sandstone",
+    "tokens": {
+      "--ink": "#2c221b",
+      "--muted": "#6d5b4c",
+      "--paper": "#f6efe2",
+      "--panel": "#fffaf1",
+      "--edge": "#dcccb8",
+      "--pine": "#3d2b1f",
+      "--green": "#1f6a4b",
+      "--royal": "#245269",
+      "--rust": "#a94432",
+      "--gold": "#b56b26"
+    }
+  }
+}

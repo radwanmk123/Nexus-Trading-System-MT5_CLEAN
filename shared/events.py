@@ -186,6 +186,16 @@ class TradeCloseEvent(Event):
     size: float = 0.0
     atr: float = 0.0
     regime: str = ""
+    # D-01/D-02: real MT5 deal fields — filled by the executor from
+    # history_deals_get(position_id) so the persisted P&L equals the broker's
+    # final numbers, not a polling snapshot. 0/empty = unknown (never invent).
+    volume: float = 0.0
+    commission: float = 0.0
+    swap: float = 0.0
+    deal_ticket: int = 0
+    position_id: int = 0
+    magic: int = 0
+    comment: str = ""
 
 
 # ── System Events ────────────────────────────────────────────────────────────

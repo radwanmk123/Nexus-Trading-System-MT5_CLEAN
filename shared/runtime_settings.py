@@ -39,9 +39,9 @@ _TTL_SEC = 10 * 365 * 24 * 3600
 # touches anything from the dashboard.
 DEFAULTS: dict[str, Any] = {
     # Risk budget
-    "risk_per_trade_pct": 1.0,      # % of equity risked per trade
-    "max_daily_loss_pct": 20.0,     # daily loss budget before trades pause
-    "max_weekly_dd_pct": 25.0,      # weekly drawdown budget
+    "risk_per_trade_pct": 0.5,      # % of equity risked per trade (R-01)
+    "max_daily_loss_pct": 2.0,      # daily loss budget (R-01: was 20.0)
+    "max_weekly_dd_pct": 6.0,       # weekly drawdown budget (R-01: was 25.0)
     # Caps
     "max_open_positions": 5,        # simultaneous positions
     "max_daily_trades": 5,          # trades per day
@@ -70,9 +70,9 @@ DEFAULTS: dict[str, Any] = {
 
 # Bounds to keep front-supplied values sane (defensive clamping).
 _BOUNDS: dict[str, tuple[float, float]] = {
-    "risk_per_trade_pct": (0.1, 5.0),
-    "max_daily_loss_pct": (1.0, 50.0),
-    "max_weekly_dd_pct": (1.0, 60.0),
+    "risk_per_trade_pct": (0.1, 0.5),   # R-01 hard cap
+    "max_daily_loss_pct": (0.1, 3.0),   # R-01: MAX_DAILY_RISK = 3%
+    "max_weekly_dd_pct": (1.0, 6.0),    # R-01 hard cap
     "max_open_positions": (1, 20),
     "max_daily_trades": (1, 100),
     "min_hold_minutes": (0, 240),

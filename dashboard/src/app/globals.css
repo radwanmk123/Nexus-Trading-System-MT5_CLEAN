@@ -301,3 +301,27 @@ body {
     background: var(--bg-primary);
   }
 }
+
+
+/* === Arabic localization layer (display only; contracts untouched) === */
+html[dir="rtl"] body,
+html[dir="rtl"] button,
+html[dir="rtl"] input,
+html[dir="rtl"] select,
+html[dir="rtl"] textarea {
+  font-family: Tahoma, "Segoe UI", Arial, sans-serif;
+}
+html[dir="rtl"] .font-mono,
+html[dir="rtl"] [class*="font-mono"] {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+html[dir="rtl"] .ltr,
+html[dir="rtl"] [data-ltr="true"] {
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+html[dir="rtl"] nav,
+html[dir="rtl"] header {
+  text-align: right;
+}

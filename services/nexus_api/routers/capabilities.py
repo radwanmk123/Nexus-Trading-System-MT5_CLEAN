@@ -68,6 +68,29 @@ async def get_capabilities() -> dict:
             **{"defined": True, "loaded": True, "used_live": True},
             "source": "duckdb|mt5_live|synthetic|none",
         },
+        {
+            "id": "eco_features",
+            "name": "ميزات الأخبار الاقتصادية الحية (eco_* الثلاثة)",
+            "endpoint": "/api/features/{symbol}/{timeframe}",
+            **{"defined": True, "loaded": True, "used_live": True},
+            "source": "economic_events (21,886 حدثاً حتى 2027-12) — nexus-features كاش 10د، أحداث high فقط",
+            "verified": "2026-11-23: تحديث حي eco_min 2055→2050 عبر 5 دقائق (P17/T17.3)",
+        },
+        {
+            "id": "ohlcv_publisher_resilience",
+            "name": "متانة ناشر OHLCV (إعادة اتصال 10×10s + الناشر يُطلق دائماً)",
+            "endpoint": "services/nexus_data/main.py::_start_broker_feeds",
+            **{"defined": True, "loaded": True, "used_live": True},
+            "source": "رقعة 2026-11-23 بعد تجمد صامت 01:25Z — مكتملة مع إغلاق I-022 (مهل Redis + تهدئة حلقة التيك)",
+        },
+        {
+            "id": "tick_persistent_sessions",
+            "name": "جلسات تيك مستمرة لكل رمز (I-022) — تهيئة MT5 مرة واحدة، صفر spawn/0.5s",
+            "endpoint": "services/nexus_data/mt5_connector.py::stream_ticks",
+            **{"defined": True, "loaded": True, "used_live": True},
+            "source": "mt5_worker --session عبر stdin/stdout — backoff حتى 5s، respawn عند الانهيار، الحلقة while True لا تموت بعد انقطاع MT5",
+            "verified": "2026-11-23: اختبار إغلاق جسر MT5 جولتان + صمود خلال استراحة السوق اليومية (respawn بلا عاصفة) — استرداد ذاتي ~80ث وتِكات حية مستمرة (T: I-022)",
+        },
         # ── النماذج ──
         {
             "id": "ml_trader",

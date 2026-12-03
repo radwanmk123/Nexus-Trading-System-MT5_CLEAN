@@ -443,6 +443,28 @@ class MT5Executor(BrokerAdapter):
 
         return await _mt5_call(_close)
 
+    async def get_position_deals(self, position_id: str) -> list[dict[str, Any]]:
+        """D-01/D-02: real MT5 deals for a position (from history_deals_get).
+        Returns plain dicts; empty list when nothing is found. The caller must
+        fall back to the polling snapshot and log the discrepancy — never
+        invent numbers.
+        """
+        mt5 = self._import_mt5()
+
+        def _get() -> list[dict[str, Any]]:
+            deals = mt5.history_deals_get(position=int(position_id))
+            if not deals:
+                return []
+            rows = []
+            for d in deals:
+                try:
+                    rows.append(d._asdict())
+                except Exception:
+                    rows.append(dict(d))
+            return rows
+
+        return await _mt5_call(_get)
+
     async def get_positions(self) -> list[dict[str, Any]]:
         mt5 = self._import_mt5()
 

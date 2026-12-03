@@ -23,9 +23,9 @@ log = structlog.get_logger(__name__)
 # ── Hardcoded Absolute Minimums (INVIOLABLE) ─────────────────────────────────
 
 _HARDCODED_MIN: dict[str, float | int] = {
-    "max_risk_per_trade_pct":  2.0,
-    "max_daily_loss_pct":      5.0,
-    "max_weekly_drawdown_pct": 8.0,
+    "max_risk_per_trade_pct":  0.5,  # R-01: was 2.0
+    "max_daily_loss_pct":      2.0,  # R-01: was 5.0
+    "max_weekly_drawdown_pct": 6.0,  # R-01: was 8.0
     "max_open_positions":      3,
     "max_correlation":         0.7,
     "max_spread_multiplier":   2.0,
@@ -33,6 +33,12 @@ _HARDCODED_MIN: dict[str, float | int] = {
     "max_slippage_pips":       1.0,
     "friday_close_utc_hour":   20,
     "min_rr_ratio":            1.3,  # absolute floor — never allow below 1.3:1
+}
+
+_HARDCODED_CAPS: dict[str, float] = {
+    "max_risk_per_trade_pct":  0.5,
+    "max_daily_loss_pct":      3.0,
+    "max_weekly_drawdown_pct": 6.0,
 }
 
 _AGGRESSIVE_TRADING = os.getenv("NEXUS_AGGRESSIVE_TRADING", "false").lower() == "true"
@@ -49,9 +55,9 @@ class RuleViolation:
 
 @dataclass
 class RulesEngineConfig:
-    max_risk_per_trade_pct: float = 2.0
-    max_daily_loss_pct: float = 5.0
-    max_weekly_drawdown_pct: float = 8.0
+    max_risk_per_trade_pct: float = 0.5  # R-01: was 2.0
+    max_daily_loss_pct: float = 2.0      # R-01: was 5.0
+    max_weekly_drawdown_pct: float = 6.0 # R-01: was 8.0
     max_open_positions: int = 3
     max_correlation: float = 0.7
     max_spread_multiplier: float = 2.0
@@ -83,17 +89,17 @@ class RulesEngine:
         execution = raw.get("execution", {})
         calendar = raw.get("calendar", {})
 
-        self._cfg.max_risk_per_trade_pct = max(
+        self._cfg.max_risk_per_trade_pct = min(
             capital.get("max_risk_per_trade_pct", self._cfg.max_risk_per_trade_pct),
-            _HARDCODED_MIN["max_risk_per_trade_pct"],
+            _HARDCODED_CAPS["max_risk_per_trade_pct"],
         )
-        self._cfg.max_daily_loss_pct = max(
+        self._cfg.max_daily_loss_pct = min(
             capital.get("max_daily_loss_pct", self._cfg.max_daily_loss_pct),
-            _HARDCODED_MIN["max_daily_loss_pct"],
+            _HARDCODED_CAPS["max_daily_loss_pct"],
         )
-        self._cfg.max_weekly_drawdown_pct = max(
+        self._cfg.max_weekly_drawdown_pct = min(
             capital.get("max_weekly_drawdown_pct", self._cfg.max_weekly_drawdown_pct),
-            _HARDCODED_MIN["max_weekly_drawdown_pct"],
+            _HARDCODED_CAPS["max_weekly_drawdown_pct"],
         )
         self._cfg.max_open_positions = max(
             int(exposure.get("max_simultaneous_positions", self._cfg.max_open_positions)),
@@ -142,14 +148,14 @@ class RulesEngine:
         if not isinstance(settings, dict):
             return
         if "max_daily_loss_pct" in settings:
-            self._cfg.max_daily_loss_pct = max(
+            self._cfg.max_daily_loss_pct = min(
                 float(settings["max_daily_loss_pct"]),
-                _HARDCODED_MIN["max_daily_loss_pct"],
+                _HARDCODED_CAPS["max_daily_loss_pct"],
             )
         if "max_weekly_dd_pct" in settings:
-            self._cfg.max_weekly_drawdown_pct = max(
+            self._cfg.max_weekly_drawdown_pct = min(
                 float(settings["max_weekly_dd_pct"]),
-                _HARDCODED_MIN["max_weekly_drawdown_pct"],
+                _HARDCODED_CAPS["max_weekly_drawdown_pct"],
             )
         if "max_open_positions" in settings:
             self._cfg.max_open_positions = max(

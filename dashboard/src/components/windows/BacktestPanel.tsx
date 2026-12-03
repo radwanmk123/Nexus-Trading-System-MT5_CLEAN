@@ -138,14 +138,14 @@ function BreakdownTable({ data, title }: { data: Record<string, GroupMetrics>; t
 
 // ── Main panel ────────────────────────────────────────────────────────────────
 
-const TODAY = new Date().toISOString().slice(0, 10);
-const MONTH_AGO = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
+const getToday = () => new Date().toISOString().slice(0, 10);
+const getMonthAgo = () => new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
 
 export default function BacktestPanel() {
   const [cfg, setCfg] = useState<BacktestConfig>({
     symbol: 'XAUUSD',
-    date_from: MONTH_AGO,
-    date_to: TODAY,
+    date_from: "",
+    date_to: "",
     min_conviction: 0.0,
     sessions: [],
     directions: [],

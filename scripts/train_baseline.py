@@ -188,6 +188,10 @@ def main() -> None:
     ap.add_argument("--extended", action="store_true", help="prepend Dukascopy history (ohlcv_ext)")
     args = ap.parse_args()
 
+    # P0: مسار بحثي قديم — لا dataset_id، مُعطَّل قبل أي fit().
+    from services.nexus_ml.dataset_gate import disabled_path
+
+    disabled_path("scripts.train_baseline")
     out_dir = ROOT / "models_store" / args.symbol
     out_dir.mkdir(parents=True, exist_ok=True)
     for h in [int(x) for x in args.horizons.split(",")]:

@@ -53,6 +53,12 @@ class RedisClient:
             self._url,
             max_connections=self._max_connections,
             decode_responses=self._decode_responses,
+            # I-022: بدون هذه المهل، أي تعليق في Redis (مثلًا عند إيقاف الخدمة
+            # أو نصف اتصال ميت) يجمد await الأب للأبد — التعليق ليس استثناءً،
+            # فلا يلتقطه except وتظل الحلقة (مثل ناشر OHLCV) عالقة صامتة.
+            socket_connect_timeout=5.0,
+            socket_timeout=30.0,  # fixed-patch-2026-11-24
+            health_check_interval=30,
         )
         self._redis = aioredis.Redis(connection_pool=self._pool)
         await logger.ainfo("redis.connected", url=self._url)

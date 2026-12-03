@@ -159,7 +159,7 @@ class ModelEnsemble:
                 status[name] = False
                 logger.error("Failed to load %s", name, exc_info=True)
 
-        status["sentiment"] = True  # lazy-loaded on first call
+        status["sentiment"] = getattr(self.sentiment, "is_configured", False)
         self._models_loaded = any(status.values())
         return status
 
@@ -227,9 +227,14 @@ class ModelEnsemble:
         if headline:
             try:
                 sent_scores = self.sentiment.score_text(headline)
-                sent_dir = 1 if sent_scores.get("compound", 0) > 0 else 0
-                sent_conf = min(1.0, 0.5 + abs(sent_scores.get("compound", 0)))
-                votes["sentiment"] = (sent_dir, sent_conf)
+                compound = float(sent_scores.get("compound", 0.0))
+                # Near-neutral headlines must ABSTAIN, not cast a SELL vote
+                # (0 was encoded as down; ~0.012 negative compound was common).
+                if abs(compound) >= 0.05:
+                    votes["sentiment"] = (
+                        1 if compound > 0 else 0,
+                        min(1.0, 0.5 + abs(compound)),
+                    )
             except Exception:
                 logger.warning("Sentiment scoring failed", exc_info=True)
 
@@ -315,5 +320,5 @@ class ModelEnsemble:
             "lstm": self.lstm.is_fitted,
             "anomaly": self.anomaly.is_fitted,
             "rf_importance": self.rf.is_fitted,
-            "sentiment": self.sentiment.is_loaded,
+            "sentiment": getattr(self.sentiment, "is_configured", False),
         }

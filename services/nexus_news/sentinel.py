@@ -259,7 +259,11 @@ async def scan_once(r, news_provider=None, calendar=None) -> dict[str, Any]:
     cal_dicts: list[dict] = []
     if calendar is not None:
         try:
-            events = await calendar.get_events(hours_ahead=24)
+            # CalendarParser exposes get_upcoming_events, not get_events.
+            _get_events = getattr(calendar, "get_events", None) or getattr(
+                calendar, "get_upcoming_events", None
+            )
+            events = await _get_events(hours_ahead=24) if _get_events else []
             for ev in events:
                 if isinstance(ev, dict):
                     name = ev.get("name", ev.get("title", ""))

@@ -46,7 +46,10 @@ MODEL_DIR = ROOT / "models_store"
 
 
 def build_dataset(symbol: str, timeframe: str) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
-    """(مسار احتياطي) بناء من OHLCV مباشرة عبر محرك الإنتاج + عقد T4."""
+    """(مسار احتياطي قديم) مُعطَّل في P0 — لا بناء من OHLCV خارج البوابة."""
+    from services.nexus_ml.dataset_gate import disabled_path
+
+    disabled_path("scripts.train_traders_clean.build_dataset")
     df = load_candles(symbol, timeframe)
     feats = calculate_all(df.copy())
 
@@ -77,21 +80,20 @@ def build_dataset(symbol: str, timeframe: str) -> tuple[np.ndarray, np.ndarray, 
 
 
 def load_from_training_dataset(symbol: str, timeframe: str, dataset_id: str | None = None):
-    """T7/T8: القراءة الموحدة من جدول training_dataset — يعيد dict أو None."""
+    """T7/T8: قارئ قديم مُعطَّل — القراءة الوحيدة الآن عبر بوابة Dataset."""
+    from services.nexus_ml.dataset_gate import disabled_path
+
+    disabled_path("scripts.train_traders_clean.load_from_training_dataset")
     db_path = str(ROOT / "data" / "nexus.duckdb")
     con = duckdb.connect(db_path, read_only=True)
     try:
         tables = {r[0] for r in con.execute("SHOW TABLES").fetchall()}
         if "training_dataset" not in tables:
             return None
-        if dataset_id:
-            row = con.execute(
-                "SELECT dataset_id FROM training_dataset WHERE dataset_id=?", [dataset_id]
-            ).fetchone()
-        else:
-            row = con.execute(
-                "SELECT dataset_id FROM training_dataset ORDER BY created_at DESC LIMIT 1"
-            ).fetchone()
+        # P0: لا اختيار «الأحدث» — معرّف صريح فقط (وهذا القارئ مُعطَّل أصلاً).
+        row = con.execute(
+            "SELECT dataset_id FROM training_dataset WHERE dataset_id=?", [dataset_id]
+        ).fetchone()
         if row is None:
             return None
         ds_id = row[0]
@@ -195,25 +197,26 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--symbol", default="XAUUSD")
     ap.add_argument("--timeframe", default="M5")
-    ap.add_argument("--dataset-id", default=None)
+    ap.add_argument("--dataset-id", required=True, help="معرّف Dataset معتمد صريحاً")
     ap.add_argument("--skip-rl", action="store_true", help="تجاوز RL (بطء)")
     ap.add_argument("--skip-dl", action="store_true", help="تجاوز DL (فحص إعادة ML فقط)")
     args = ap.parse_args()
 
-    # ── المصدر الموحد: training_dataset (T6) أو الاحتياطي ──
-    ds = load_from_training_dataset(args.symbol, args.timeframe, args.dataset_id)
-    if ds is None:
-        print("تحذير: لا training_dataset — احتياطياً من OHLCV بدون split (مقاييس val/test لن تُحسب)")
-        X, y, ohlcv, feat_cols = build_dataset(args.symbol, args.timeframe)
-        n = len(y)
-        split = np.array(["train"] * n, dtype=object)
-        ds = {"dataset_id": None, "feature_schema_hash": None, "data_source": "ohlcv_direct",
-              "X": X, "y": y, "ohlcv": ohlcv, "sample_weight": np.ones(n),
-              "split": split, "feature_names": feat_cols, "is_synthetic": False}
-    X, y = ds["X"], ds["y"]
-    ohlcv, sw = ds["ohlcv"], ds["sample_weight"]
-    feat_cols = ds["feature_names"]
-    split = ds["split"]
+    # ── P0: المصدر الوحيد هو بوابة Dataset المعتمدة؛ بلا احتياطي ──
+    from services.nexus_ml.dataset_gate import require_approved_dataset
+
+    bundle = require_approved_dataset(args.dataset_id, args.symbol, args.timeframe)
+    reg = bundle.registry
+    ds = {
+        "dataset_id": bundle.dataset_id,
+        "feature_schema_hash": reg["feature_schema_hash"],
+        "data_source": reg["data_source"],
+        "is_synthetic": False,
+    }
+    X, y = bundle.X, bundle.y
+    ohlcv, sw = bundle.ohlcv, bundle.sample_weight
+    feat_cols = bundle.feature_names
+    split = bundle.split
 
     m_train, m_val, m_test = split == "train", split == "val", split == "test"
     print(f"dataset_id={ds['dataset_id']} rows={len(y)} train={m_train.sum()} val={m_val.sum()} test={m_test.sum()}")

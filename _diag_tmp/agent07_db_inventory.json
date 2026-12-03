@@ -1,0 +1,7 @@
+{
+  "databases": {
+    "training.duckdb": {},
+    "nexus_ext.duckdb": {},
+    "train_copy.duckdb": {}
+  }
+}

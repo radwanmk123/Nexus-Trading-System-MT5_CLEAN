@@ -1,5 +1,5 @@
 """
-Nexus Executor — FastAPI service (port 8007).
+Nexus Executor — FastAPI service (port 9007, per shared/constants.py SERVICE_PORTS).
 
 Provides REST endpoints for order execution, position management, and
 a background Redis Stream consumer that processes approved risk decisions.
@@ -26,6 +26,7 @@ from shared.events import (
     parse_event,
 )
 from shared.asset_specs import price_to_pips
+from shared.metrics import check_min_rr
 from shared.nexus_trades import (
     normalize_nexus_comment,
     partition_positions,
@@ -288,6 +289,61 @@ async def _save_entry_ctx(
         log.debug("executor.entry_ctx_save_failed", order_id=order_id)
 
 
+async def _enforce_signal_protection(
+    broker: BrokerAdapter,
+    result: OrderResponse,
+    symbol: str,
+    side: str,
+    sl: float | None,
+    tp: float | None,
+) -> None:
+    """I-023: verify the broker actually carries the signal SL/TP after fill.
+
+    MT5 accepts an order without protective levels in some modes. If the
+    position is missing a stop, or has a WORSE one than the approved signal,
+    restore the signal levels immediately. Never widens a good stop.
+    """
+    if not result.is_success() or (not sl and not tp):
+        return
+    try:
+        position_id = str((result.raw_response or {}).get("deal") or result.order_id)
+        positions = await broker.get_positions()
+        pos = next(
+            (p for p in positions
+             if str(p.get("id")) == position_id
+             or (p.get("symbol") == symbol and p.get("side") == side
+                 and str(p.get("id")) == str(result.order_id))),
+            None,
+        )
+        if pos is None:
+            log.warning("executor.sl_enforce.position_not_found",
+                        symbol=symbol, side=side, position_id=position_id)
+            return
+        buy = side.upper() == "BUY"
+        changes: dict[str, float] = {}
+        current_sl = float(pos.get("sl") or 0)
+        if sl and sl > 0:
+            if current_sl <= 0 or (buy and current_sl < sl) or (not buy and current_sl > sl):
+                changes["sl"] = sl
+        current_tp = float(pos.get("tp") or 0)
+        if tp and tp > 0:
+            if current_tp <= 0 or (buy and current_tp < tp) or (not buy and current_tp > tp):
+                changes["tp"] = tp
+        if not changes:
+            return
+        modified = await broker.modify_order(str(pos["id"]), **changes)
+        if modified.is_success():
+            log.warning("executor.sl_enforce.restored",
+                        symbol=symbol, side=side, position_id=pos["id"],
+                        old_sl=current_sl, old_tp=current_tp, changes=changes)
+        else:
+            log.error("executor.sl_enforce.failed",
+                      symbol=symbol, side=side, position_id=pos["id"],
+                      error=modified.error)
+    except Exception:
+        log.exception("executor.sl_enforce.error", symbol=symbol, side=side)
+
+
 async def _load_trade_meta(order_id: str) -> dict[str, Any]:
     try:
         raw = await redis.r.get(f"nexus:trade_meta:{order_id}")
@@ -484,6 +540,12 @@ async def _execution_stream_consumer() -> None:
             except Exception:
                 log.warning("executor.shadow_gate_failed — falling through", exc_info=True)
 
+            # PAPER interlock: demo orders are allowed; 'live' is always refused.
+            allowed, reason = _paper_demo_order_allowed()
+            if not allowed:
+                log.warning("executor.mode_blocked", symbol=symbol, side=side, reason=reason)
+                continue
+
             strategy = str(event_data.get("strategy", event_data.get("source", "risk")))
             comment = normalize_nexus_comment(
                 str(event_data.get("comment", "")),
@@ -520,6 +582,7 @@ async def _execution_stream_consumer() -> None:
                     "comment": comment,
                 })
                 await _save_entry_ctx(result.order_id, symbol, side, result.fill_price, sl, tp)
+                await _enforce_signal_protection(broker, result, symbol, side, sl, tp)
 
             order_event = OrderEvent(
                 source=SERVICE_NAME,
@@ -556,6 +619,66 @@ _tracked_positions: dict[str, dict[str, Any]] = {}
 POSITION_POLL_SEC = int(os.getenv("NEXUS_POSITION_POLL_SEC", "5"))
 
 
+async def _real_close_data(position_id: str) -> dict[str, Any] | None:
+    """D-01: fetch the REAL close numbers from MT5 deal history.
+
+    Returns None when the broker cannot provide deal history (caller must
+    fall back to the polling snapshot and log a warning — never invent).
+    net pnl = Σ(profit + commission + swap) over every deal of the position.
+    """
+    try:
+        broker = await _get_broker()
+        fn = getattr(broker, "get_position_deals", None)
+        if fn is None:
+            return None
+        deals = await fn(position_id)
+        if not deals:
+            return None
+        deals.sort(key=lambda d: int(d.get("time_msc", 0) or 0))
+        in_deals = [d for d in deals if int(d.get("entry", 0) or 0) == 0]
+        out_deals = [d for d in deals if int(d.get("entry", 0) or 0) == 1]
+        if not out_deals:
+            return None
+        first = in_deals[0] if in_deals else deals[0]
+        last_out = out_deals[-1]
+        vol_out = sum(float(d.get("volume", 0) or 0) for d in out_deals)
+        if vol_out > 0:
+            exit_price = sum(
+                float(d.get("price", 0) or 0) * float(d.get("volume", 0) or 0)
+                for d in out_deals
+            ) / vol_out
+        else:
+            exit_price = float(last_out.get("price", 0) or 0)
+        opened_at = datetime.fromtimestamp(
+            int(first.get("time_msc", 0) or 0) / 1000, tz=timezone.utc,
+        )
+        closed_at = datetime.fromtimestamp(
+            int(last_out.get("time_msc", 0) or 0) / 1000, tz=timezone.utc,
+        )
+        return {
+            "pnl_usd": sum(
+                float(d.get("profit", 0) or 0)
+                + float(d.get("commission", 0) or 0)
+                + float(d.get("swap", 0) or 0)
+                for d in deals
+            ),
+            "commission": sum(float(d.get("commission", 0) or 0) for d in deals),
+            "swap": sum(float(d.get("swap", 0) or 0) for d in deals),
+            "volume": vol_out,
+            "exit_price": exit_price,
+            "entry_price": float(first.get("price", 0) or 0),
+            "deal_ticket": int(last_out.get("ticket", 0) or 0),
+            "position_id": int(last_out.get("position_id", 0) or 0),
+            "magic": int(last_out.get("magic", 0) or 0),
+            "comment": str(first.get("comment", "") or ""),
+            "opened_at": opened_at.isoformat(),
+            "closed_at": closed_at.isoformat(),
+        }
+    except Exception:
+        log.exception("executor.real_close_data.failed", position_id=position_id)
+        return None
+
+
 async def _position_monitor() -> None:
     """Poll broker positions and detect when a position disappears (SL/TP hit).
 
@@ -581,13 +704,53 @@ async def _position_monitor() -> None:
                         symbol=tracked.get("symbol", ""),
                     )
                     entry_price = float(tracked.get("entry_price", 0))
-                    pnl_usd = float(tracked.get("pnl_usd", 0))
                     side = tracked.get("side", "BUY")
                     symbol = tracked.get("symbol", "")
 
-                    exit_price = float(tracked.get("current_price", 0) or tracked.get("exit_price", 0))
-                    if exit_price <= 0:
-                        exit_price = await _fetch_last_price(symbol, side)
+                    # D-01: real MT5 deal numbers first; the polling snapshot is
+                    # only a fallback, and any mismatch is logged, not hidden.
+                    real = await _real_close_data(str(pid))
+                    snapshot_pnl = float(tracked.get("pnl_usd", 0) or 0)
+                    if real:
+                        pnl_usd = float(real["pnl_usd"])
+                        if abs(snapshot_pnl - pnl_usd) > 0.01:
+                            log.warning(
+                                "executor.position_monitor.pnl_snapshot_mismatch",
+                                position_id=pid,
+                                snapshot=snapshot_pnl,
+                                mt5_deal=round(pnl_usd, 2),
+                            )
+                        commission = float(real["commission"])
+                        swap = float(real["swap"])
+                        volume = float(real["volume"])
+                        deal_ticket = int(real["deal_ticket"])
+                        position_id_int = int(real["position_id"])
+                        magic = int(real["magic"])
+                        deal_comment = str(real["comment"])
+                        opened_at = str(real["opened_at"])
+                        entry_price = float(real["entry_price"]) or entry_price
+                    else:
+                        log.warning(
+                            "executor.position_monitor.no_deal_history",
+                            position_id=pid,
+                            detail="persisted pnl is a polling snapshot, not the broker deal",
+                        )
+                        pnl_usd = snapshot_pnl
+                        commission = 0.0
+                        swap = 0.0
+                        volume = float(tracked.get("size", 0) or 0)
+                        deal_ticket = 0
+                        position_id_int = int(str(pid)) if str(pid).isdigit() else 0
+                        magic = 0
+                        deal_comment = str(tracked.get("comment", ""))
+                        opened_at = str(tracked.get("opened_at", ""))
+
+                    if real and float(real["exit_price"]) > 0:
+                        exit_price = float(real["exit_price"])
+                    else:
+                        exit_price = float(tracked.get("current_price", 0) or tracked.get("exit_price", 0))
+                        if exit_price <= 0:
+                            exit_price = await _fetch_last_price(symbol, side)
 
                     pnl_pips = 0.0
                     if entry_price > 0 and exit_price > 0:
@@ -597,7 +760,7 @@ async def _position_monitor() -> None:
                         pnl_pips = round(price_to_pips(symbol, diff), 1)
 
                     meta = await _load_trade_meta(pid)
-                    comment = normalize_nexus_comment(str(tracked.get("comment", "")))
+                    comment = normalize_nexus_comment(deal_comment)
                     close_event = TradeCloseEvent(
                         source=SERVICE_NAME,
                         trade_id=pid,
@@ -609,14 +772,21 @@ async def _position_monitor() -> None:
                         pnl_usd=pnl_usd,
                         rr_ratio=float(meta.get("rr_planned", 0) or 0),
                         reason="sl_tp_hit",
-                        opened_at=str(tracked.get("opened_at", "")),
+                        opened_at=opened_at,
                         session=str(meta.get("session") or tracked.get("session", "")),
                         conviction=float(
                             meta.get("conviction") or tracked.get("conviction", 0) or 0
                         ),
-                        size=float(tracked.get("size", 0)),
+                        size=volume,
                         atr=float(meta.get("atr", 0) or 0),
                         regime=str(meta.get("regime", "") or ""),
+                        volume=volume,
+                        commission=commission,
+                        swap=swap,
+                        deal_ticket=deal_ticket,
+                        position_id=position_id_int,
+                        magic=magic,
+                        comment=deal_comment,
                         data={
                             "source": comment,
                             "strategy": str(
@@ -674,6 +844,10 @@ async def _position_monitor() -> None:
                                 new_sl = round(be, 5)
 
                     if new_sl is not None:
+                        allowed, reason = _paper_demo_order_allowed()
+                        if not allowed or await redis.cache_get("system:kill_switch"):
+                            log.warning("executor.trailing_sl.blocked", pid=pid, reason=reason)
+                            continue
                         result = await broker.modify_order(pid, sl=new_sl)
                         if result.is_success():
                             log.info(
@@ -709,9 +883,11 @@ async def _lifecycle_action_executor() -> None:
 
     while True:
         try:
-            # Only run if kill switch is off
+            # Only run if kill switch is off and PAPER/demo interlock allows it.
             kill_switch = await redis.cache_get("system:kill_switch")
-            if kill_switch:
+            allowed, reason = _paper_demo_order_allowed()
+            if kill_switch or not allowed:
+                log.warning("executor.lifecycle.blocked", reason=reason)
                 await asyncio.sleep(LIFECYCLE_POLL_SEC)
                 continue
 
@@ -854,9 +1030,48 @@ async def health():
     }
 
 
+def _paper_demo_order_allowed() -> tuple[bool, str]:
+    """PAPER/demo only. Any 'live' mode is refused unconditionally."""
+    mode = os.getenv("NEXUS_TRADING_MODE", "paper").strip().lower()
+    if mode != "paper":
+        return False, f"LIVE blocked: NEXUS_TRADING_MODE={mode} (only paper is allowed)"
+    server = os.getenv("MT5_SERVER", "")
+    if "demo" not in server.lower():
+        return False, f"NON_DEMO broker blocked: MT5_SERVER={server!r}"
+    return True, ""
+
+
 @app.post("/api/executor/order", response_model=OrderResponseModel)
 async def send_order(req: SendOrderRequest):
     try:
+        # PAPER interlock: orders are allowed ONLY on a demo account, and
+        # 'live' mode is refused unconditionally. Shadow session still wins.
+        allowed, reason = _paper_demo_order_allowed()
+        if not allowed:
+            log.warning("executor.rest.mode_blocked", symbol=req.symbol, side=req.side, reason=reason)
+            return OrderResponseModel(
+                symbol=req.symbol,
+                side=req.side.upper(),
+                status="MODE_BLOCKED",
+                error=reason,
+            )
+        try:
+            session_state = await redis.cache_get("session:state")
+            if isinstance(session_state, dict) and session_state.get("mode") == "shadow":
+                return OrderResponseModel(
+                    symbol=req.symbol, side=req.side.upper(),
+                    status="SHADOW_ONLY", error="Session is shadow-only",
+                )
+        except Exception:
+            pass
+        if await redis.cache_get("system:kill_switch"):
+            log.warning("executor.rest.kill_switch_blocked", symbol=req.symbol, side=req.side)
+            return OrderResponseModel(
+                symbol=req.symbol,
+                side=req.side.upper(),
+                status="KILL_SWITCH_BLOCKED",
+                error="Kill switch is active",
+            )
         if await _is_duplicate_order(req.symbol, req.side):
             log.info(
                 "executor.rest.dedup_skip",
@@ -889,6 +1104,28 @@ async def send_order(req: SendOrderRequest):
 
         order_side = OrderSide.BUY if req.side.upper() == "BUY" else OrderSide.SELL
         order_type = OrderType(req.order_type.upper()) if req.order_type else OrderType.MARKET
+
+        # R-02: min R:R gate — INSIDE the executor, before MT5 send.
+        # Historical bug: trades executed at R:R 1.2 and 0.0 despite 1.5 setting.
+        _entry_for_rr = req.price or (
+            req.ask if order_side == OrderSide.BUY and req.ask > 0 else
+            (req.bid if req.bid > 0 else 0.0)
+        )
+        _rr = check_min_rr(_entry_for_rr, req.sl, req.tp, req.side,
+                           min_rr=float(os.getenv("NEXUS_MIN_RR", "1.5")))
+        if not _rr["ok"]:
+            log.warning(
+                "executor.min_rr_rejected",
+                symbol=req.symbol, side=req.side,
+                entry=_entry_for_rr, sl=req.sl, tp=req.tp,
+                rr=_rr["rr"], reason=_rr["reason"],
+            )
+            return OrderResponseModel(
+                symbol=req.symbol,
+                side=req.side.upper(),
+                status="MIN_RR_REJECTED",
+                error=_rr["reason"],
+            )
 
         order = OrderRequest(
             symbol=req.symbol,
@@ -940,6 +1177,7 @@ async def send_order(req: SendOrderRequest):
                 "comment": order.comment,
             })
             await _save_entry_ctx(result.order_id, req.symbol, req.side, result.fill_price, req.sl, req.tp)
+            await _enforce_signal_protection(broker, result, req.symbol, req.side, req.sl, req.tp)
             order_event = OrderEvent(
                 source=SERVICE_NAME,
                 order_id=result.order_id,
@@ -975,6 +1213,10 @@ async def send_order(req: SendOrderRequest):
 @app.delete("/api/executor/position/{position_id}")
 async def close_position(position_id: str, size: float | None = None):
     try:
+        allowed, reason = _paper_demo_order_allowed()
+        if not allowed or await redis.cache_get("system:kill_switch"):
+            log.warning("executor.rest.close_blocked", position_id=position_id, reason=reason)
+            raise HTTPException(status_code=403, detail=reason or "Kill switch is active")
         broker = await _get_broker()
         result = await broker.close_position(position_id, size=size)
 
@@ -984,22 +1226,51 @@ async def close_position(position_id: str, size: float | None = None):
             pnl_usd = float(raw.get("pnl_usd", 0) or 0)
             position_side = raw.get("position_side", result.side)
             opened_at = raw.get("opened_at", "")
+            # D-01: prefer the broker's real deal numbers over the snapshot.
+            real = await _real_close_data(str(raw.get("ticket", position_id)))
+            commission = swap = 0.0
+            volume = float(result.size or 0)
+            deal_ticket = position_id_int = 0
+            magic = 0
+            deal_comment = "nexus_close"
+            if real:
+                if abs(pnl_usd - float(real["pnl_usd"])) > 0.01:
+                    log.warning(
+                        "executor.close_position.pnl_snapshot_mismatch",
+                        position_id=position_id,
+                        snapshot=round(pnl_usd, 2),
+                        mt5_deal=round(float(real["pnl_usd"]), 2),
+                    )
+                pnl_usd = float(real["pnl_usd"])
+                commission = float(real["commission"])
+                swap = float(real["swap"])
+                volume = float(real["volume"]) or volume
+                deal_ticket = int(real["deal_ticket"])
+                position_id_int = int(real["position_id"])
+                magic = int(real["magic"])
+                deal_comment = str(real["comment"]) or deal_comment
+                opened_at = str(real["opened_at"]) or opened_at
+                entry_price = float(real["entry_price"]) or entry_price
+                if float(real["exit_price"]) > 0:
+                    result.fill_price = float(real["exit_price"])
+            else:
+                log.warning(
+                    "executor.close_position.no_deal_history",
+                    position_id=position_id,
+                    detail="persisted pnl is the pre-close position snapshot",
+                )
 
             sym_upper = result.symbol.upper()
-            if "JPY" in sym_upper:
-                pip_mult = 100
-            elif "XAU" in sym_upper or "XAG" in sym_upper:
-                pip_mult = 10
-            elif "BTC" in sym_upper or "ETH" in sym_upper:
-                pip_mult = 1
-            else:
-                pip_mult = 10_000
+            # D-04: ONE pip definition system-wide — shared.asset_specs
+            # (config/assets.yaml: XAUUSD pip_size=0.01). The old local
+            # pip_mult dict (XAU→10) was a SECOND definition and produced
+            # pips 10× larger than every other view.
             pnl_pips = 0.0
             if entry_price > 0 and result.fill_price > 0:
                 diff = result.fill_price - entry_price
                 if position_side == "SELL":
                     diff = -diff
-                pnl_pips = round(diff * pip_mult, 1)
+                pnl_pips = round(price_to_pips(result.symbol, diff), 1)
 
             meta = await _load_trade_meta(str(raw.get("ticket", position_id)))
             close_event = TradeCloseEvent(
@@ -1019,6 +1290,13 @@ async def close_position(position_id: str, size: float | None = None):
                 size=result.size,
                 atr=float(meta.get("atr", 0) or 0),
                 regime=str(meta.get("regime", "") or ""),
+                volume=volume,
+                commission=commission,
+                swap=swap,
+                deal_ticket=deal_ticket,
+                position_id=position_id_int,
+                magic=magic,
+                comment=deal_comment,
                 data={
                     "source": str(meta.get("comment", "") or ""),
                     "strategy": str(meta.get("strategy", "") or ""),
@@ -1040,6 +1318,10 @@ async def close_position(position_id: str, size: float | None = None):
 @app.put("/api/executor/position/{position_id}")
 async def modify_position(position_id: str, req: ModifyPositionRequest):
     try:
+        allowed, reason = _paper_demo_order_allowed()
+        if not allowed or await redis.cache_get("system:kill_switch"):
+            log.warning("executor.rest.modify_blocked", position_id=position_id, reason=reason)
+            raise HTTPException(status_code=403, detail=reason or "Kill switch is active")
         broker = await _get_broker()
         result = await broker.modify_order(position_id, sl=req.sl, tp=req.tp)
         return {

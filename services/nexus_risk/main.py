@@ -1181,10 +1181,29 @@ async def get_settings_endpoint():
     }
 
 
+# R-01: server-side hard caps - risk-limit raises are rejected here at the
+# API layer, not just hidden in the UI (Remediation Directive v1.0, Phase 0).
+MAX_DAILY_RISK_PCT = 3.0   # daily loss budget can never exceed 3%
+MAX_WEEKLY_DD_PCT = 6.0    # weekly drawdown budget can never exceed 6%
+
+
 @app.post("/api/risk/settings")
 async def update_settings_endpoint(patch: SettingsPatch):
     """Update runtime settings from the dashboard. Only provided keys change."""
     provided = {k: v for k, v in patch.model_dump().items() if v is not None}
+    # R-01: reject risk-limit raises at the API layer, not just the UI.
+    if "max_daily_loss_pct" in provided and provided["max_daily_loss_pct"] > MAX_DAILY_RISK_PCT:
+        raise HTTPException(
+            422,
+            f"max_daily_loss_pct={provided['max_daily_loss_pct']}% rejected: "
+            f"server-side hard cap {MAX_DAILY_RISK_PCT}% (R-01)",
+        )
+    if "max_weekly_dd_pct" in provided and provided["max_weekly_dd_pct"] > MAX_WEEKLY_DD_PCT:
+        raise HTTPException(
+            422,
+            f"max_weekly_dd_pct={provided['max_weekly_dd_pct']}% rejected: "
+            f"server-side hard cap {MAX_WEEKLY_DD_PCT}% (R-01)",
+        )
     merged = await runtime_settings.update_settings(provided, redis)
     rules_engine.apply_runtime_overrides(merged)
     log.info("risk.settings.updated", changed=list(provided.keys()))

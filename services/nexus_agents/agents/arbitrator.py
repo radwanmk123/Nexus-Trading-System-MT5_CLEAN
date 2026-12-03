@@ -363,7 +363,9 @@ class ArbitratorAgent(BaseAgent):
         # ── Institutional threshold enforcement ─────────────────────────
         # If entropy/Hurst raised the threshold, a trade must meet the higher bar
         _shadow_side: str | None = None
-        _effective_threshold = _ACTIONABLE_CONVICTION + _inst_conv_adjustment
+        # Conviction is defined on a 0-100 scale; an unachable >100 threshold
+        # silently downgraded every signal to WATCH. Cap it at the scale max.
+        _effective_threshold = min(100, _ACTIONABLE_CONVICTION + _inst_conv_adjustment)
         if verdict in ("BUY", "SELL") and conviction < _effective_threshold:
             original_verdict = verdict
             _shadow_side = original_verdict

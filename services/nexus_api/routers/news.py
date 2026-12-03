@@ -22,6 +22,7 @@ router = APIRouter(prefix="/api/news", tags=["news"])
 # ── Endpoints ────────────────────────────────────────────────────────────────
 
 @router.get("", response_model=list[NewsItem])
+@router.get("/latest", response_model=list[NewsItem])
 async def latest_news(
     limit: int = Query(50, ge=1, le=200),
     impact: str | None = Query(None, description="Filter by impact: low, medium, high"),

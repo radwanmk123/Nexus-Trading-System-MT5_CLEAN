@@ -11,6 +11,7 @@ drawdown penalties so the agent learns conservative position management.
 """
 from __future__ import annotations
 
+import json
 import logging
 import pickle
 import time
@@ -41,6 +42,24 @@ except ImportError:
 # ── Trading Environment ─────────────────────────────────────────────────────
 
 
+def _enforce_min_rr(
+    sl_pips: float, tp_pips: float, min_rr: float, sl_min: float = 0.0
+) -> tuple[float, float]:
+    """Keep the policy's SL/TP pair at a viable reward:risk ratio.
+
+    2026-12-01: the PPO heads emitted SL~2000 / TP~350 (RR~0.17) on live bars,
+    so every trade had negative expectancy and the policy rationally collapsed
+    to HOLD on the held-out split (0 simulated trades). Tighten SL to TP/min_rr
+    instead of widening TP (which is capped by the mode range).
+    """
+    if min_rr <= 0 or tp_pips <= 0:
+        return sl_pips, tp_pips
+    max_sl = tp_pips / min_rr
+    if sl_pips > max_sl:
+        sl_pips = max(sl_min, max_sl)
+    return sl_pips, tp_pips
+
+
 class TradingEnv:
     """Simplified gym-like environment for RL training on OHLCV + features.
 
@@ -62,6 +81,7 @@ class TradingEnv:
         sl_max: float = 15.0,
         tp_min: float = 5.0,
         tp_max: float = 25.0,
+        min_rr: float = 0.0,
     ) -> None:
         self.features = features
         self.ohlcv = ohlcv
@@ -76,6 +96,7 @@ class TradingEnv:
         self.sl_max = sl_max
         self.tp_min = tp_min
         self.tp_max = tp_max
+        self.min_rr = min_rr
 
         self.n_bars = len(features)
         self.n_features = features.shape[1]
@@ -211,6 +232,9 @@ class TradingEnv:
         if self.position == 0 and action != 0:
             sl_pips_clamped = max(self.sl_min, min(sl_pips, self.sl_max))
             tp_pips_clamped = max(self.tp_min, min(tp_pips, self.tp_max))
+            sl_pips_clamped, tp_pips_clamped = _enforce_min_rr(
+                sl_pips_clamped, tp_pips_clamped, self.min_rr, self.sl_min
+            )
 
             if action == 1:  # BUY
                 self.position = 1
@@ -305,6 +329,8 @@ class RLTrader(BaseModelTrader):
         self._obs_dim: int = 0
         self._feature_means: np.ndarray | None = None
         self._feature_stds: np.ndarray | None = None
+        self._feature_names: list[str] = []
+        self._canon_cache: dict[str, list[str]] = {}
 
     # ── Training ─────────────────────────────────────────────────────────
 
@@ -329,6 +355,9 @@ class RLTrader(BaseModelTrader):
         y : (N,) labels (used for environment, not direct supervision)
         ohlcv : (N, 5) REQUIRED for environment simulation
         """
+        if feature_names:
+            self._feature_names = list(feature_names)
+
         if not _HAS_TORCH:
             logger.warning("PyTorch not available — RLTrader cannot train")
             return {"error": 1.0}
@@ -368,10 +397,11 @@ class RLTrader(BaseModelTrader):
                 risk_per_trade=cfg.risk_per_trade,
                 sl_min=cfg.sl_min, sl_max=cfg.sl_max,
                 tp_min=cfg.tp_min, tp_max=cfg.tp_max,
+                min_rr=getattr(cfg, "min_rr_ratio", 0.0),
                 pip_value=pip_val,
             )
         except Exception:
-            env = TradingEnv(X_norm, ohlcv, pip_value=pip_val)
+            env = TradingEnv(X_norm, ohlcv, pip_value=pip_val, min_rr=2.0)
         self._obs_dim = env.obs_dim
 
         # Build model
@@ -436,6 +466,16 @@ class RLTrader(BaseModelTrader):
                     all_wins.append(env.wins / max(env.total_trades, 1))
                     ep_reward = 0.0
 
+            # FIX (2026-11-22): مع dataset حقيقي (99,762 شمعة) خطوة الحوض 2048
+            # لا تصل نهاية البيانات داخل الـepoch فلا يتحقق done أبداً →
+            # all_rewards فارغة → avg_reward=0.000 وepisodes=0 رغم تدريب فعلي
+            # على مكافآت خطوة-للخطوة حقيقية. نحصي نهاية الـepoch كحلقة مقطوعة
+            # (truncated) وفق PPO القياسي.
+            if not done_buf or not done_buf[-1]:
+                all_rewards.append(ep_reward)
+                all_wins.append(env.wins / max(env.total_trades, 1))
+                ep_reward = 0.0
+
             # Compute advantages (GAE)
             advantages = np.zeros(len(rew_buf), dtype=np.float32)
             last_gae = 0.0
@@ -498,6 +538,21 @@ class RLTrader(BaseModelTrader):
 
     # ── Prediction ───────────────────────────────────────────────────────
 
+    def _canon_feature_names(self, symbol: str) -> list[str]:
+        """القائمة الرسمية من feature_names.json (مخزّنة مؤقتًا لكل symbol)."""
+        cached = self._canon_cache.get(symbol)
+        if cached is not None:
+            return cached
+        names: list[str] = []
+        try:
+            p = self.model_dir.parent / symbol / "feature_names.json"
+            if p.exists():
+                names = list(json.loads(p.read_text(encoding="utf-8")))
+        except Exception:
+            logger.debug("canon feature names load failed for %s", symbol, exc_info=True)
+        self._canon_cache[symbol] = names
+        return names
+
     def predict(
         self,
         features: np.ndarray | dict[str, float],
@@ -511,19 +566,25 @@ class RLTrader(BaseModelTrader):
             )
 
         if isinstance(features, dict):
-            # Keep only numeric features — categorical values (e.g. the
-            # trading session "NEW_YORK") are not part of the trained vector
-            # and would raise "could not convert string to float".
-            # NOTE: bools are kept (float(True)=1.0) to match the training
-            # builder in _fetch_training_data, which treats bool as numeric.
-            feat_array = np.array(
-                [
-                    float(v)
-                    for v in features.values()
-                    if isinstance(v, (int, float))
-                ],
-                dtype=np.float32,
-            )
+            # FIX (2026-11-23): حصر المتجه بميزات التدريب الرسمية (بترتيبها) —
+            # كان يأخذ كل القيم الرقمية من dict الحي (44 فأكثر) فلا يطابق
+            # عداد الميزات المدرَّبة (43) ويبقى النموذج رافضًا للأبد.
+            names = self._feature_names or self._canon_feature_names(symbol)
+            if names:
+                feat_array = np.array(
+                    [float(features.get(k, 0.0) or 0.0) for k in names],
+                    dtype=np.float32,
+                )
+            else:
+                # fallback قديم: القيم الرقمية فقط (بلا قائمة رسمية)
+                feat_array = np.array(
+                    [
+                        float(v)
+                        for v in features.values()
+                        if isinstance(v, (int, float))
+                    ],
+                    dtype=np.float32,
+                )
         else:
             feat_array = features.astype(np.float32)
 
@@ -569,9 +630,13 @@ class RLTrader(BaseModelTrader):
             direction = "SELL"
 
         # Scale normalised [0,1] output to the mode-aware SL/TP range.
+        min_rr = 2.0
+        sl_floor = 50.0
         try:
             from .trading_mode import get_current_config
             cfg = get_current_config()
+            min_rr = getattr(cfg, "min_rr_ratio", 2.0)
+            sl_floor = cfg.sl_min
             sl_norm = float(sl_mu.cpu().item())
             tp_norm = float(tp_mu.cpu().item())
             sl_pips = cfg.sl_min + sl_norm * (cfg.sl_max - cfg.sl_min)
@@ -581,6 +646,8 @@ class RLTrader(BaseModelTrader):
             tp_norm = float(tp_mu.cpu().item())
             sl_pips = 50.0 + sl_norm * 950.0   # 50..1000 pips fallback
             tp_pips = 80.0 + tp_norm * 1920.0  # 80..2000 pips fallback
+        # Serve must obey the same RR constraint as the training environment.
+        sl_pips, tp_pips = _enforce_min_rr(sl_pips, tp_pips, min_rr, sl_floor)
 
         signal = TradeSignal(
             model_type="rl",
@@ -607,6 +674,7 @@ class RLTrader(BaseModelTrader):
             "n_features": self._n_features,
             "feature_means": self._feature_means,
             "feature_stds": self._feature_stds,
+            "feature_names": self._feature_names,
             "performance": self._performance,
         }
         with open(p, "wb") as f:
@@ -624,6 +692,7 @@ class RLTrader(BaseModelTrader):
             self._n_features = state["n_features"]
             self._feature_means = state.get("feature_means")
             self._feature_stds = state.get("feature_stds")
+            self._feature_names = list(state.get("feature_names") or [])
             self._performance = state.get("performance", self._performance)
 
             if _HAS_TORCH and state.get("model_state_dict"):

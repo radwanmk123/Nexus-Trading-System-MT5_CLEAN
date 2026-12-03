@@ -15,6 +15,8 @@ import xgboost as xgb
 from sklearn.metrics import accuracy_score, f1_score, log_loss
 from sklearn.model_selection import TimeSeriesSplit
 
+from services.nexus_ml.dataset_gate import guard  # noqa: E402 — P0: حارس إلزامي
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_PARAMS: dict[str, Any] = {
@@ -58,6 +60,7 @@ class XGBoostDirectionModel:
 
     # ── Training ──────────────────────────────────────────────────────────
 
+    @guard
     def train(
         self,
         X: np.ndarray,

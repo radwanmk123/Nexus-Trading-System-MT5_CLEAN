@@ -27,6 +27,12 @@ from shared.models import Tick, OHLCV
 
 log = structlog.get_logger("nexus_data.mt5")
 ISOLATED_MT5 = os.getenv("NEXUS_MT5_ISOLATED", "1").lower() in ("1", "true", "yes")
+BROKER_UTC_OFFSET_HOURS = float(os.getenv("NEXUS_MT5_BROKER_UTC_OFFSET_HOURS", "0"))
+
+
+def _broker_utc(epoch: float) -> datetime:
+    """Broker epoch → true UTC (see training_v2_utc correction)."""
+    return datetime.fromtimestamp(epoch - BROKER_UTC_OFFSET_HOURS * 3600, tz=timezone.utc)
 
 # ── Single-thread executor — ALL MT5 calls MUST go through this ──────────────
 _MT5_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
@@ -56,6 +62,12 @@ if mt5 is not None:
 
 RECONNECT_DELAY_SEC = 5
 MAX_RECONNECT_ATTEMPTS = 10
+
+# I-022: persistent tick session — one long-lived mt5_worker subprocess per
+# broker symbol instead of a fresh spawn + terminal login every 0.5s poll.
+TICK_SESSION_TIMEOUT_SEC = 10.0
+TICK_SESSION_INIT_TIMEOUT_SEC = 45.0
+_SESSION_STDERR_KEEP = 8  # stderr lines kept for crash diagnostics
 
 
 def parse_mt5_symbol_aliases() -> dict[str, str]:
@@ -158,6 +170,10 @@ class MT5Connector:
         self._server: str = ""
         self._path: str = ""
         self._reconnect_attempts: int = 0
+        # I-022: persistent tick sessions (one subprocess per broker symbol)
+        self._sessions: dict[str, asyncio.subprocess.Process] = {}
+        self._session_stderr: dict[str, list[str]] = {}
+        self._session_stderr_tasks: dict[str, asyncio.Task] = {}
         # T15.8: تتبّع الانقطاع للشاشة — عدد الانقطاعات/آخر انقطاع/آخر استرداد
         self.disconnect_count: int = 0
         self.last_disconnect_ts: str = ""
@@ -248,7 +264,168 @@ class MT5Connector:
         self.disconnect_count += 1
         self.last_disconnect_ts = datetime.now(timezone.utc).isoformat()
 
+    # ── I-022: persistent tick session ──────────────────────────────────
+
+    async def _drain_session_stderr(self, broker_symbol: str, proc) -> None:
+        """Keep the stderr pipe from filling (which would deadlock the worker)
+        while retaining the last few lines for crash diagnostics."""
+        buf = self._session_stderr.setdefault(broker_symbol, [])
+        try:
+            while proc.returncode is None:
+                line = await proc.stderr.readline()
+                if not line:
+                    break
+                buf.append(line.decode("utf-8", errors="replace").rstrip())
+                del buf[:-_SESSION_STDERR_KEEP]
+        except Exception:
+            pass
+
+    async def _start_session(self, broker_symbol: str) -> None:
+        """Spawn a persistent mt5_worker session for *broker_symbol*."""
+        self._stop_session(broker_symbol)
+        logical = broker_symbol.upper().replace("/", "")
+        worker = Path(__file__).with_name("mt5_worker.py")
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                str(worker),
+                "--session",
+                "--symbol", logical,
+                "--broker-symbol", broker_symbol,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except Exception:
+            self._mark_disconnected()
+            raise
+        self._sessions[broker_symbol] = proc
+        self._session_stderr[broker_symbol] = []
+        self._session_stderr_tasks[broker_symbol] = asyncio.create_task(
+            self._drain_session_stderr(broker_symbol, proc)
+        )
+        # The worker reads creds from the inherited environment — same pattern
+        # as the one-shot path (never via stdin, which tracebacks would dump).
+        for env_key, value in (
+            ("MT5_LOGIN", str(self._login or 0)),
+            ("MT5_PASSWORD", self._password or ""),
+            ("MT5_SERVER", self._server or ""),
+        ):
+            if value and not os.environ.get(env_key):
+                os.environ[env_key] = value
+        try:
+            # The worker writes a single banner line once mt5.initialize() +
+            # symbol_select() have completed — read it before any request so
+            # the request/response protocol stays aligned.
+            banner_raw = await asyncio.wait_for(
+                proc.stdout.readline(),
+                timeout=TICK_SESSION_INIT_TIMEOUT_SEC,
+            )
+            banner = json.loads(banner_raw.decode("utf-8", errors="replace"))
+            if not banner.get("ok"):
+                raise RuntimeError(str(banner.get("error") or "session init failed"))
+            await self._session_call(
+                broker_symbol,
+                {"op": "ping"},
+                timeout=TICK_SESSION_INIT_TIMEOUT_SEC,
+            )
+        except Exception:
+            self._mark_disconnected()
+            self._stop_session(broker_symbol)
+            raise
+        # A live session means MT5 is initialised and reachable — restore the
+        # connection state here (no separate _reconnect() needed anywhere).
+        self._connected = True
+        self._reconnect_attempts = 0
+        await log.ainfo("mt5.tick_session_started", broker_symbol=broker_symbol)
+
+    def _stop_session(self, broker_symbol: str) -> None:
+        proc = self._sessions.pop(broker_symbol, None)
+        task = self._session_stderr_tasks.pop(broker_symbol, None)
+        if task is not None:
+            task.cancel()
+        if proc is None or proc.returncode is not None:
+            return
+        try:
+            if proc.stdin is not None and not proc.stdin.is_closing():
+                proc.stdin.write(b'{"op":"close"}\n')
+        except Exception:
+            pass
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+    def _stop_all_sessions(self) -> None:
+        for broker_symbol in list(self._sessions):
+            self._stop_session(broker_symbol)
+
+    async def _session_call(
+        self,
+        broker_symbol: str,
+        req: dict[str, Any],
+        *,
+        timeout: float = TICK_SESSION_TIMEOUT_SEC,
+    ) -> dict[str, Any]:
+        """One JSON-line request/response against the persistent session.
+
+        A single in-flight request at a time (the tick stream loop is the only
+        caller). On timeout the session is torn down — a cancelled readline
+        may leave a partial line in the pipe, so the process is not reusable.
+        """
+        proc = self._sessions.get(broker_symbol)
+        if proc is None or proc.returncode is not None:
+            raise RuntimeError(f"mt5 tick session not running for {broker_symbol}")
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+            proc.stdin.write(json.dumps(req, default=str).encode("utf-8") + b"\n")
+            await proc.stdin.drain()
+            line = await asyncio.wait_for(proc.stdout.readline(), timeout=timeout)
+        except asyncio.TimeoutError:
+            stderr_tail = " | ".join(self._session_stderr.get(broker_symbol, [])[-3:])
+            await log.aerror(
+                "mt5.tick_session_timeout",
+                broker_symbol=broker_symbol,
+                op=req.get("op"),
+                stderr=stderr_tail,
+            )
+            self._stop_session(broker_symbol)
+            raise TimeoutError(f"mt5 tick session timed out for {broker_symbol}")
+        if proc.returncode is not None:
+            raise RuntimeError(
+                f"mt5 tick session died (code={proc.returncode}): "
+                f"{' | '.join(self._session_stderr.get(broker_symbol, [])[-3:])}"
+            )
+        try:
+            data = json.loads(line.decode("utf-8", errors="replace"))
+        except json.JSONDecodeError as exc:
+            self._stop_session(broker_symbol)
+            raise RuntimeError(f"mt5 tick session bad JSON: {exc}") from exc
+        if not data.get("ok"):
+            raise RuntimeError(str(data.get("error") or "mt5 tick session op failed"))
+        return data
+
+    async def _get_tick_via_session(self, symbol: str) -> Tick:
+        logical = symbol.upper().replace("/", "")
+        resolved = self.resolve_symbol(logical)
+        proc = self._sessions.get(resolved)
+        if proc is None or proc.returncode is not None:
+            await self._start_session(resolved)
+        data = await self._session_call(resolved, {
+            "op": "tick",
+            "symbol": logical,
+            "broker_symbol": resolved,
+        })
+        tick = data["tick"]
+        return Tick(
+            symbol=logical,
+            bid=float(tick["bid"]),
+            ask=float(tick["ask"]),
+            timestamp=datetime.fromisoformat(tick["timestamp"]),
+        )
+
     async def disconnect(self) -> None:
+        self._stop_all_sessions()
         if ISOLATED_MT5:
             self._mark_disconnected()
             await log.ainfo("mt5.disconnected_isolated")
@@ -260,7 +437,15 @@ class MT5Connector:
 
     def resolve_symbol(self, logical: str) -> str:
         s = logical.upper().replace("/", "")
-        return parse_mt5_symbol_aliases().get(s, s)
+        aliases = parse_mt5_symbol_aliases()
+        if s in aliases:
+            return aliases[s]
+        # case-insensitive fallback: "XAUUSDS" (uppercased by a caller)
+        # must still resolve to the broker symbol "XAUUSDs".
+        for k, v in aliases.items():
+            if v.upper() == s:
+                return v
+        return s
 
     async def _ensure_symbol_selected(self, broker_symbol: str) -> None:
         self._ensure_connected()
@@ -311,7 +496,7 @@ class MT5Connector:
             symbol=logical,
             bid=info.bid,
             ask=info.ask,
-            timestamp=datetime.fromtimestamp(info.time, tz=timezone.utc),
+            timestamp=_broker_utc(info.time),
         )
 
     async def get_ohlcv(self, symbol: str, timeframe: str, count: int = 500) -> list[OHLCV]:
@@ -368,7 +553,7 @@ class MT5Connector:
                 low=float(r["low"]),
                 close=float(r["close"]),
                 volume=float(r["tick_volume"]),
-                timestamp=datetime.fromtimestamp(r["time"], tz=timezone.utc),
+                timestamp=_broker_utc(r["time"]),
             )
             for r in rates
         ]
@@ -488,21 +673,52 @@ class MT5Connector:
         poll_interval: float = 0.5,
     ) -> None:
         last_times: dict[str, int] = {}
-        while self._connected:
+        _polls = 0  # diag: poll counter for tick_poll heartbeat
+        consecutive_errors = 0
+        # I-022 (live bridge-close test finding): `while self._connected` + a
+        # finite _reconnect() meant one MT5 outage killed this loop FOREVER —
+        # the same pattern as the 2026-11-23 publisher freeze. The loop now
+        # never exits: sessions respawn and re-init MT5 on every poll, with a
+        # bounded backoff when nothing works.
+        while True:
+            got_data = False
             for symbol in symbols:
                 try:
                     logical = symbol.upper().replace("/", "")
-                    tick = await self.get_tick(logical)
+                    # I-022: persistent session instead of a fresh subprocess
+                    # + full terminal login on every 0.5s poll.
+                    tick = await self._get_tick_via_session(logical)
                     ts_key = int(tick.timestamp.timestamp() * 1000)
                     if ts_key != last_times.get(symbol):
                         last_times[symbol] = ts_key
                         await callback(tick)
+                    consecutive_errors = 0
+                    got_data = True
+                    _polls += 1
+                    if _polls == 1 or _polls % 120 == 0:
+                        await log.ainfo(
+                            "mt5.tick_poll",
+                            symbol=symbol, bid=tick.bid, ask=tick.ask,
+                            ts=str(tick.timestamp), n=_polls,
+                        )
                 except Exception:
-                    await log.aexception("mt5.stream_tick_error", symbol=symbol)
-                    if not self._connected:
-                        recovered = await self._reconnect()
-                        if not recovered:
-                            return
+                    consecutive_errors += 1
+                    await log.aexception(
+                        "mt5.stream_tick_error", symbol=symbol,
+                        consecutive_errors=consecutive_errors,
+                    )
+                    # Session dead or stale — force a clean respawn next poll.
+                    # No _reconnect() here: the session spawn itself performs
+                    # the MT5 init, so a closed terminal just retries with the
+                    # bounded backoff below instead of killing the loop.
+                    resolved = self.resolve_symbol(symbol.upper().replace("/", ""))
+                    self._stop_session(resolved)
+            if not got_data and consecutive_errors > 0:
+                # I-022: back off so a dead terminal does not produce a hot
+                # spawn/error loop at the poll interval.
+                backoff = min(5.0, poll_interval * (1 + consecutive_errors))
+                await asyncio.sleep(backoff)
+                continue
             await asyncio.sleep(poll_interval)
 
     def _ensure_connected(self) -> None:

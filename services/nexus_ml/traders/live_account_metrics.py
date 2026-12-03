@@ -90,15 +90,22 @@ def compute_live_metrics(
     model_type: str,
     initial_balance: float = DEFAULT_INITIAL_BALANCE,
     error: str | None = None,
+    since: str | None = None,
 ) -> dict[str, Any]:
     """Build one model's metrics from really executed trades only.
 
     On a data-source failure the result is explicitly marked `unavailable`
     with zero trades — it never silently falls back to cached backtest values.
+    `since` restricts attribution to trades closed after this model's last
+    training, so old trades from a previous artifact are not credited to it.
     """
     all_trades = list(all_trades)
     trades = sorted(
-        (t for t in all_trades if matches_model(t, model_type)),
+        (
+            t for t in all_trades
+            if matches_model(t, model_type)
+            and (not since or str(t.get("closed_at") or "") >= str(since))
+        ),
         key=lambda t: str(t.get("closed_at") or ""),
     )
     pnls = [_finite(t.get("pnl_usd")) for t in trades]

@@ -14,7 +14,7 @@ import os
 import sys
 import time
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -62,9 +62,13 @@ class PredictResponse(BaseModel):
 
 class TrainRequest(BaseModel):
     symbols: list[str] = Field(default_factory=lambda: ["EURUSD"])
+    # P0: فريم صريح؛ البوابة تتحقق منه مقابل سجل الـdataset.
+    timeframe: str = Field(min_length=1)
     train_months: int = 6
     val_months: int = 1
     step_months: int = 1
+    # P0: معرّف صريح إلزامي — لا أحدث dataset ولا مصدر Redis.
+    dataset_id: str = Field(min_length=1)
 
 
 class TrainResponse(BaseModel):
@@ -104,6 +108,7 @@ class SentimentStatusResponse(BaseModel):
     configured: bool
     reason: str
     latest_scores: dict[str, float] | None = None
+    latest_headline: str | None = None
 
 
 # ── Application state ────────────────────────────────────────────────────────
@@ -115,6 +120,8 @@ _start_time: float = 0.0
 _consumer_task: asyncio.Task[None] | None = None
 _training_in_progress: bool = False
 _last_signal_ts: dict[str, float] = {}
+# S-01: dedupe by closed bar — symbol → last bar_timestamp that produced a signal.
+_last_bar_signal: dict[str, str] = {}
 _last_close_per_symbol: dict[str, float] = {}  # for label computation
 # F-01: pending record per (symbol, timeframe). A record is only pushed to the
 # training history AFTER the NEXT bar's close arrives, so the label is a true
@@ -190,12 +197,18 @@ async def lifespan(app: FastAPI):
     for sym in _RETRAIN_SYMBOLS:
         ens = _get_symbol_ensemble(sym)
         logger.info("Ensemble[%s] model load status: %s", sym, ens.models_status())
+        # Preload local FinBERT off the event loop: first headline must not
+        # block the service for minutes while torch/transformers initialize.
+        try:
+            asyncio.create_task(asyncio.to_thread(ens.sentiment._ensure_pipeline))
+        except Exception:
+            pass
     _ensemble = _get_symbol_ensemble(_RETRAIN_SYMBOLS[0]) if _RETRAIN_SYMBOLS else ModelEnsemble(model_dir=MODEL_DIR)
     status = _ensemble.models_status()
 
     # Rule-based fallback for when no ML models are trained yet
     _rule_based = RuleBasedSignalGenerator(confidence_threshold=0.35)
-    any_model_loaded = any(status.values())
+    any_model_loaded = any(v for k, v in status.items() if k != "sentiment")
     if not any_model_loaded:
         logger.warning(
             "No ML models loaded — using rule-based signal generator (real indicators)"
@@ -204,7 +217,9 @@ async def lifespan(app: FastAPI):
     await _ensure_consumer_group()
     _consumer_task = asyncio.create_task(_stream_consumer())
     asyncio.create_task(_heartbeat_loop())
-    asyncio.create_task(_auto_retrain_loop())
+    # HMM regime publisher: inference + Redis only, no order path.
+    asyncio.create_task(_regime_publish_loop())
+    # P0: _auto_retrain_loop مُعطَّل — لا تدريب تلقائي دون معرّف dataset صريح.
 
     logger.info("nexus-ml service started on port 8003")
 
@@ -270,7 +285,9 @@ async def predict(symbol: str):
         raise HTTPException(404, f"No cached features for {symbol}")
 
     ensemble = _get_symbol_ensemble(symbol)
-    any_model_loaded = any(ensemble.models_status().values())
+    any_model_loaded = any(
+        v for k, v in ensemble.models_status().items() if k != "sentiment"
+    )
 
     if any_model_loaded:
         feature_array = ensemble.build_feature_array(features)
@@ -300,6 +317,18 @@ async def predict(symbol: str):
 @app.post("/api/ml/train", response_model=TrainResponse)
 async def train(req: TrainRequest, background_tasks: BackgroundTasks):
     global _training_in_progress
+
+    # P0: فحص متزامن كامل قبل أي جدولة أو استجابة «started».
+    from services.nexus_ml.dataset_gate import (
+        DatasetIdentityError,
+        require_approved_dataset,
+    )
+
+    try:
+        for sym in req.symbols:
+            require_approved_dataset(req.dataset_id, sym.strip().upper(), req.timeframe)
+    except DatasetIdentityError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     if _training_in_progress:
         raise HTTPException(409, "Training already in progress")
@@ -332,10 +361,8 @@ async def _run_training(req: TrainRequest, task_id: str) -> None:
             out_dir = symbol_model_dir(sym)
             out_dir.mkdir(parents=True, exist_ok=True)
 
+            # P0: البوابة منحت التفويض قبل add_task؛ لا fallback هنا.
             data = await _fetch_training_data([sym])
-            if data is None:
-                logger.error("[%s] No training data for %s — skipped", task_id, sym)
-                continue
 
             cfg = WalkForwardConfig(
                 train_months=req.train_months,
@@ -357,6 +384,9 @@ async def _run_training(req: TrainRequest, task_id: str) -> None:
     except Exception:
         logger.error("[%s] Training failed", task_id, exc_info=True)
     finally:
+        # P0: لا إعادة استخدام للتفويض بعد انتهاء مهمة التدريب.
+        from services.nexus_ml.dataset_gate import consume_authorization
+        consume_authorization()
         _training_in_progress = False
 
 
@@ -419,15 +449,24 @@ async def lstm_status(symbol: str | None = None):
 
 @app.get("/api/ml/ensemble/sentiment", response_model=SentimentStatusResponse)
 async def sentiment_status(symbol: str | None = None):
-    """Sentiment model status — currently NOT CONFIGURED (no trained file)."""
+    """Sentiment status: FinBERT is pretrained inference, not a fitted model."""
     sym = (symbol or (_RETRAIN_SYMBOLS[0] if _RETRAIN_SYMBOLS else "XAUUSD")).upper()
     ensemble = _get_symbol_ensemble(sym)
-    configured = bool(getattr(ensemble.sentiment, "is_fitted", False))
+    configured = bool(getattr(ensemble.sentiment, "is_configured", False))
+    err = getattr(ensemble.sentiment, "load_error", None)
+    latest_scores = getattr(ensemble.sentiment, "last_score", None)
+    latest_headline = getattr(ensemble.sentiment, "last_text", None)
     return SentimentStatusResponse(
         symbol=sym,
         configured=configured,
-        reason=("ready" if configured else "model not trained — no sentiment file in models_store; ensemble votes without it"),
-        latest_scores=None,
+        reason=(
+            "inference-only: local FinBERT weights cached; lazy-loaded on first headline "
+            "(local_files_only=True, no API key/network, no fit())"
+            + (f" — last load error: {err}" if err else "")
+            if configured else "FinBERT weights absent from local HF cache — sentiment vote inactive"
+        ),
+        latest_scores=latest_scores,
+        latest_headline=latest_headline,
     )
 
 
@@ -648,7 +687,7 @@ async def _handle_feature_event(msg_id: str, raw: dict[str, str]) -> None:
         # Recompute dynamic TF on M5 probe bars (scalping anchor)
         if timeframe == "M5":
             try:
-                from datetime import datetime, timezone
+                from datetime import datetime, timedelta, timezone
 
                 from services.nexus_ml.traders.trading_mode import (
                     detect_session,
@@ -709,6 +748,14 @@ async def _handle_feature_event(msg_id: str, raw: dict[str, str]) -> None:
             await _redis.xack(RedisStream.FEATURE_STREAM, CONSUMER_GROUP, msg_id)
             return
 
+        # S-01: ONE evaluation per CLOSED bar — dedupe key = (symbol, bar_close).
+        # A time cooldown alone re-fires on every feature update within the
+        # same bar; the bar timestamp is the honest trigger.
+        bar_ts = str(raw.get("bar_timestamp", "") or raw.get("timestamp", "") or "")
+        if bar_ts and _last_bar_signal.get(symbol) == bar_ts:
+            await _redis.xack(RedisStream.FEATURE_STREAM, CONSUMER_GROUP, msg_id)
+            return
+
         now = time.time()
         last = _last_signal_ts.get(symbol, 0.0)
         if last and (now - last) < SIGNAL_COOLDOWN_SEC:
@@ -717,12 +764,64 @@ async def _handle_feature_event(msg_id: str, raw: dict[str, str]) -> None:
 
         # Decide: this symbol's ML ensemble (if trained) or rule-based fallback
         ensemble = _get_symbol_ensemble(symbol)
-        any_model_loaded = any(ensemble.models_status().values())
+        # Sentiment is a vote, not a fitted direction model; don't let a
+        # loaded FinBERT bypass the rule-based fallback.
+        any_model_loaded = any(
+            v for k, v in ensemble.models_status().items() if k != "sentiment"
+        )
 
         if any_model_loaded:
             # Use trained ML models for THIS symbol
             feature_array = ensemble.build_feature_array(features_dict)
-            signal: EnsembleSignal = ensemble.predict(feature_array)
+            # LSTM vote was previously missing from the live signal stream.
+            sequence = await _build_lstm_sequence(symbol)
+            headline = None
+            try:
+                raw_news = await _redis.get("nexus:news:latest")
+                items = json.loads(raw_news) if raw_news else []
+                if isinstance(items, dict):
+                    items = [items]
+                # نقطة زمنية صحيحة: لا نستخدم عنواناً نُشر بعد إغلاق الشمعة،
+                # ونرفض العناوين القديمة جداً. النافذة قابلة للضبط لأن بعض
+                # مزودي الأخبار (NewsData free tier) يعيدون عناوين عمرها ساعات.
+                bar_dt = None
+                try:
+                    bar_dt = datetime.fromisoformat(str(bar_ts).replace("Z", "+00:00"))
+                except Exception:
+                    pass
+                # Default 24h: NewsData free tier often returns headlines ~12h old;
+                # 15m was too tight and left FinBERT permanently idle.
+                max_age_min = int(os.getenv("NEXUS_FINBERT_HEADLINE_MAX_AGE_MIN", "1440"))
+                for it in items:
+                    ts = str(it.get("timestamp") or "")
+                    if not ts:
+                        continue
+                    try:
+                        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+                    except Exception:
+                        continue
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    if bar_dt is not None:
+                        if bar_dt.tzinfo is None:
+                            bar_dt = bar_dt.replace(tzinfo=timezone.utc)
+                        if dt > bar_dt:
+                            continue  # look-ahead
+                        if dt < bar_dt - timedelta(minutes=max_age_min):
+                            continue  # stale
+                    currencies = " ".join(
+                        str(x) for x in (it.get("affected_currencies") or [])
+                    ).upper()
+                    if currencies and symbol not in currencies and "USD" not in currencies:
+                        continue
+                    headline = str(it.get("headline") or it.get("text") or "")[:500] or None
+                    if headline:
+                        break
+            except Exception:
+                headline = None
+            signal: EnsembleSignal = ensemble.predict(
+                feature_array, sequence=sequence, headline=headline,
+            )
             signal_source = "ml_ensemble"
         elif _rule_based is not None:
             # Fallback: rule-based signal from real technical indicators
@@ -760,6 +859,8 @@ async def _handle_feature_event(msg_id: str, raw: dict[str, str]) -> None:
         )
 
         _last_signal_ts[symbol] = now
+        if bar_ts:
+            _last_bar_signal[symbol] = bar_ts
 
         logger.info(
             "Signal published [%s]: %s %s conf=%.3f regime=%s anomaly=%s",
@@ -793,10 +894,17 @@ async def _build_lstm_sequence(symbol: str, seq_len: int = 20) -> np.ndarray | N
         for raw in raw_list:
             try:
                 rec = json.loads(raw)
-                feats = rec.get("features", {})
-                if not feats:
+                # السجلات المكتوبة حياً تستخدم مفاتيح بادئة "features." —
+                # قراءتها بأسماء عادية كانت تُنتج تسلسلاً كلّه أصفار.
+                prefixed = {
+                    str(k)[len("features."):]: v
+                    for k, v in rec.items()
+                    if str(k).startswith("features.")
+                }
+                plain = prefixed or (rec.get("features") or {})
+                if not plain:
                     continue
-                rows.append([float(feats.get(k, 0.0) or 0.0) for k in ensemble.feature_names])
+                rows.append([float(plain.get(k, 0.0) or 0.0) for k in ensemble.feature_names])
             except (json.JSONDecodeError, TypeError, ValueError):
                 continue
         if len(rows) < seq_len:
@@ -828,55 +936,38 @@ async def _get_latest_features(symbol: str) -> dict[str, float] | None:
 
 async def _fetch_training_data(
     symbols: list[str],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]] | None:
-    """Fetch historical feature data from Redis/DuckDB for training.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+    """P0: البيانات المصرَّح بها فقط من بوابة Dataset المعتمدة."""
+    from services.nexus_ml.dataset_gate import (
+        DatasetIdentityError,
+        get_authorized_bundle,
+    )
 
-    Returns (X, y, timestamps, feature_names) or None if no data.
-    """
-    assert _redis is not None
+    bundle = get_authorized_bundle()
+    if bundle is None:
+        raise DatasetIdentityError(
+            field="training_authorization", expected="approved dataset bundle",
+            actual="none",
+        )
+    return bundle.X, bundle.y, bundle.timestamps, bundle.feature_names
 
-    all_features: list[list[float]] = []
-    all_labels: list[int] = []
-    all_timestamps: list[str] = []
-    feature_names: list[str] = []
 
-    for symbol in symbols:
-        history_key = f"nexus:features:history:{symbol}"
-        raw_list = await _redis.lrange(history_key, 0, -1)
+async def _regime_publish_loop() -> None:
+    """Publish HMM+rule regime every 45s, independent of trading/signals."""
+    await asyncio.sleep(20)
+    while True:
+        try:
+            from .traders_api import _publish_regime
 
-        for raw in raw_list:
-            try:
-                record = json.loads(raw)
-                feats = record.get("features", {})
-                label = record.get("label")
-                # T7: timestamps حقيقية للشمعة (وقت الـbar) وليس وقت الوصول —
-                # تحدّد نافذة walk-forward الزمنية الحقيقية.
-                ts = (
-                    record.get("bar_timestamp")
-                    or record.get("ohlcv_timestamp")
-                    or record.get("timestamp", "")
-                )
-
-                if not feats or label is None:
-                    continue
-
-                if not feature_names:
-                    feature_names = list(feats.keys())
-
-                all_features.append([feats.get(k, 0.0) for k in feature_names])
-                all_labels.append(int(label))
-                all_timestamps.append(ts)
-            except (json.JSONDecodeError, TypeError, ValueError):
-                continue
-
-    if not all_features:
-        return None
-
-    X = np.array(all_features, dtype=np.float64)
-    y = np.array(all_labels, dtype=np.int64)
-    timestamps = np.array(all_timestamps, dtype="datetime64[s]")
-
-    return X, y, timestamps, feature_names
+            sym = (_RETRAIN_SYMBOLS or ["XAUUSD"])[0]
+            feats = await _get_latest_features(sym)
+            if feats:
+                await _publish_regime(sym, feats)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            logging.getLogger(__name__).debug("regime publish failed", exc_info=True)
+        await asyncio.sleep(45)
 
 
 async def _auto_retrain_loop() -> None:
@@ -887,6 +978,10 @@ async def _auto_retrain_loop() -> None:
     - Less than NEXUS_RETRAIN_COOLDOWN_HOURS since the last retrain
     - Training is already in progress
     """
+    # P0: لا مجدول تدريب بلا dataset_id صريح؛ يُغلق قبل أي قراءة Redis.
+    from services.nexus_ml.dataset_gate import disabled_path
+
+    disabled_path("main._auto_retrain_loop")
     global _training_in_progress, _ensemble
 
     await asyncio.sleep(60)  # Let the service fully start before first check

@@ -1,23 +1,11 @@
 import type { Metadata } from 'next';
-import { Inter, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
+import '../styles/globals.css';
 import { Providers } from './providers';
 
-const inter = Inter({
-  subsets: ['latin'],
-  variable: '--font-inter',
-  display: 'swap',
-});
-
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ['latin'],
-  variable: '--font-mono',
-  display: 'swap',
-});
-
 export const metadata: Metadata = {
-  title: 'Nexus Trader',
-  description: 'AI-Powered Multi-Agent Trading Terminal',
+  title: 'Nexus Trader — محطة التداول الذكية',
+  description: 'محطة تداول ذكية متعددة الوكلاء',
 };
 
 export default function RootLayout({
@@ -26,9 +14,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className="dark" suppressHydrationWarning>
+    <html lang="ar" dir="rtl" className="dark arabic-ui" suppressHydrationWarning>
       <body
-        className={`${inter.variable} ${jetbrainsMono.variable} font-sans antialiased`}
+        className="font-sans antialiased"
         style={{ background: 'var(--bg-primary)' }}
       >
         <Providers>

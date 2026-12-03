@@ -30,6 +30,14 @@ interface CalendarEvent {
   timestamp: string;
 }
 
+interface SentimentStatus {
+  symbol: string;
+  configured: boolean;
+  reason: string;
+  latest_scores: Record<string, number> | null;
+  latest_headline?: string | null;
+}
+
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 function impactBadge(impact: Impact) {
@@ -130,6 +138,7 @@ export default function NewsFeed() {
   const [now, setNow] = useState<number | null>(null);
   const [liveNews, setLiveNews] = useState<NewsItem[] | null>(null);
   const [liveCalendar, setLiveCalendar] = useState<CalendarEvent[] | null>(null);
+  const [sentiment, setSentiment] = useState<SentimentStatus | null>(null);
 
   useEffect(() => {
     setCurrencyFilter(symbolToFilter(selectedSymbol));
@@ -158,6 +167,20 @@ export default function NewsFeed() {
     return () => { cancelled = true; };
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    const api = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:9000';
+    const load = async () => {
+      try {
+        const res = await fetch(`${api}/api/ml/ensemble/sentiment?symbol=XAUUSD`);
+        if (!cancelled && res.ok) setSentiment(await res.json());
+      } catch { /* ignore */ }
+    };
+    load();
+    const id = setInterval(load, 30000);
+    return () => { cancelled = true; clearInterval(id); };
+  }, []);
+
   const newsSource = liveNews ?? [];
   const calendarSource = liveCalendar ?? [];
 
@@ -183,6 +206,12 @@ export default function NewsFeed() {
       return true;
     });
   }, [calendarSource, impactFilter, currencyFilter]);
+
+  const sentScores = sentiment?.latest_scores ?? null;
+  const sentCompound = Number(sentScores?.compound ?? 0);
+  const sentLabel = !sentScores ? null : sentCompound >= 0.05 ? 'positive' : sentCompound <= -0.05 ? 'negative' : 'neutral';
+  const sentConf = !sentScores ? 0 : Math.max(Number(sentScores?.positive ?? 0), Number(sentScores?.negative ?? 0), Number(sentScores?.neutral ?? 0));
+  const sentActive = sentLabel !== null && sentLabel !== 'neutral';
 
   return (
     <NeonCard
@@ -247,6 +276,73 @@ export default function NewsFeed() {
       </div>
 
       <div className="flex-1 overflow-y-auto overscroll-contain">
+        {/* FinBERT Sentiment — XAUUSD */}
+        <div className="px-3 py-2 space-y-2 border-b border-border-primary/10">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-[10px] font-mono text-neon-purple uppercase tracking-widest">
+              FINBERT SENTIMENT — XAUUSD <span className="text-text-muted">(WEIGHT: 0.10)</span>
+            </h4>
+            {sentLabel ? (
+              <span className={`rounded border px-2 py-0.5 text-[10px] font-mono font-bold ${
+                sentLabel === 'positive' ? 'text-neon-green border-neon-green/40 bg-neon-green/10'
+                : sentLabel === 'negative' ? 'text-neon-red border-neon-red/40 bg-neon-red/10'
+                : 'text-text-muted border-border-primary/40 bg-bg-tertiary/30'
+              }`}>
+                {sentLabel.toUpperCase()} ({(sentConf * 100).toFixed(1)}%){sentLabel === 'neutral' ? ' · ABSTAINED' : ' · ACTIVE'}
+              </span>
+            ) : (
+              <span className="text-[10px] font-mono text-text-muted">
+                {sentiment?.configured ? 'Waiting for headline...' : 'Service unavailable'}
+              </span>
+            )}
+          </div>
+
+          <div className="rounded-lg border border-border-primary/10 bg-bg-primary/30 p-3 space-y-1">
+            <div className="text-[10px] font-mono text-text-muted uppercase">Last scored headline</div>
+            {sentScores ? (
+              <>
+                <p className="text-xs text-text-primary leading-snug">{sentiment?.latest_headline || 'Headline scored (text unavailable)'}</p>
+                <div className="flex items-center gap-2 text-[10px] font-mono">
+                  <span className={sentLabel === 'positive' ? 'text-neon-green' : sentLabel === 'negative' ? 'text-neon-red' : 'text-text-muted'}>
+                    {sentLabel?.toUpperCase()} · {(sentConf * 100).toFixed(1)}%
+                  </span>
+                  <span className="text-text-muted">compound {sentCompound.toFixed(4)}</span>
+                </div>
+              </>
+            ) : (
+              <p className="text-xs text-text-muted">No headline scored yet — scores will appear after the first point-in-time headline is processed.</p>
+            )}
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-mono text-text-muted uppercase">Latest 20 headlines</div>
+            {newsSource.length === 0 ? (
+              <p className="text-[11px] text-text-muted">لا توجد عناوين إخبارية حالياً في nexus:news:latest.</p>
+            ) : (
+              <div className="space-y-1.5 max-h-64 overflow-y-auto pr-1">
+                {newsSource.slice(0, 20).map((item, idx) => (
+                  <div key={item.id || `${item.timestamp}-${idx}`} className="flex items-start justify-between gap-2 rounded border border-border-primary/10 bg-bg-primary/20 px-2.5 py-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[11px] text-text-primary leading-snug">{item.headline}</p>
+                      <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                        <span className={`rounded px-1.5 py-0.5 text-[9px] font-mono font-bold border ${
+                          item.source === 'Kitco RSS' ? 'text-neon-gold border-neon-gold/40 bg-neon-gold/10'
+                          : item.source === 'NewsAPI' ? 'text-neon-cyan border-neon-cyan/40 bg-neon-cyan/10'
+                          : item.source === 'GNews' ? 'text-neon-green border-neon-green/40 bg-neon-green/10'
+                          : item.source === 'MT5-CALENDAR' ? 'text-neon-purple border-neon-purple/40 bg-neon-purple/10'
+                          : 'text-text-muted border-border-primary/40 bg-bg-tertiary/30'
+                        }`}>{item.source || 'News'}</span>
+                        <span className="text-[10px] font-mono text-text-muted">{item.timestamp ? new Date(item.timestamp).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : ''}</span>
+                      </div>
+                    </div>
+                    <span className="shrink-0">{sentimentBadge(item.sentiment)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
         {/* Economic Calendar — أعلى الشاشة بنفس نمطية بطاقات الأخبار (P16) */}
         <div className="px-3 py-2 space-y-2">
           <h4 className="text-[10px] font-mono text-neon-purple uppercase tracking-widest">Economic Calendar — MT5</h4>

@@ -46,9 +46,20 @@ if (-not [int]::TryParse([string]$pidText, [ref]$managerPid)) {
 
 $managerInfo = Get-CimInstance Win32_Process -Filter "ProcessId=$managerPid" -ErrorAction SilentlyContinue
 if (-not $managerInfo -or $managerInfo.CommandLine -notlike '*nexus_stack_manager.py*') {
-    Write-Host 'The recorded NEXUS manager is not running. No unrelated process will be terminated.' -ForegroundColor Yellow
-    Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
-    exit 1
+    # Stale PID (two launchers can race). Recover the real manager by command line.
+    $live = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*nexus_stack_manager.py*' } |
+        Select-Object -First 1
+    if ($live) {
+        $managerPid = [int]$live.ProcessId
+        Set-Content -Path $pidFile -Value "$managerPid" -Encoding ASCII
+        $managerInfo = $live
+        Write-Host "Recovered live NEXUS manager PID $managerPid." -ForegroundColor Yellow
+    } else {
+        Write-Host 'The recorded NEXUS manager is not running. No unrelated process will be terminated.' -ForegroundColor Yellow
+        Remove-Item $pidFile -Force -ErrorAction SilentlyContinue
+        exit 1
+    }
 }
 
 New-Item -ItemType File -Force -Path (Join-Path $Runtime 'stop.request') | Out-Null
