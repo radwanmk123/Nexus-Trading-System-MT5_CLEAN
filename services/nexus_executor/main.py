@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 import structlog
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from shared.config_loader import ConfigLoader
@@ -143,10 +143,15 @@ async def _risk_approve_order(req: "SendOrderRequest") -> tuple[bool, str]:
         "size": float(req.size or 0.01),
     }
     try:
+        headers = {}
+        internal_token = os.getenv("NEXUS_INTERNAL_TOKEN", "").strip()
+        if internal_token:
+            headers["X-Nexus-Internal-Token"] = internal_token
         async with httpx.AsyncClient(timeout=8.0) as client:
             resp = await client.post(
                 f"{risk_url}/api/risk/evaluate",
                 json={"proposal": proposal, "state": {}, "precheck": True},
+                headers=headers,
             )
             if resp.status_code != 200:
                 return False, f"Risk service rejected precheck: HTTP {resp.status_code}"
@@ -1116,6 +1121,15 @@ async def health():
     }
 
 
+def _verify_internal_request(x_nexus_internal_token: str | None = Header(default=None)) -> None:
+    """Optional service-to-service guard. Enforced only when token is configured."""
+    expected = os.getenv("NEXUS_INTERNAL_TOKEN", "").strip()
+    if not expected:
+        return
+    if not x_nexus_internal_token or x_nexus_internal_token.strip() != expected:
+        raise HTTPException(status_code=401, detail="Unauthorized internal request")
+
+
 def _paper_demo_order_allowed() -> tuple[bool, str]:
     """PAPER/demo only. Any 'live' mode is refused unconditionally."""
     mode = os.getenv("NEXUS_TRADING_MODE", "paper").strip().lower()
@@ -1128,7 +1142,7 @@ def _paper_demo_order_allowed() -> tuple[bool, str]:
 
 
 @app.post("/api/executor/order", response_model=OrderResponseModel)
-async def send_order(req: SendOrderRequest):
+async def send_order(req: SendOrderRequest, _: None = Depends(_verify_internal_request)):
     try:
         # PAPER interlock: orders are allowed ONLY on a demo account, and
         # 'live' mode is refused unconditionally. Shadow session still wins.
@@ -1196,6 +1210,10 @@ async def send_order(req: SendOrderRequest):
                 ),
             )
 
+        if not req.symbol or not str(req.symbol).strip():
+            return OrderResponseModel(symbol=req.symbol, side=req.side.upper(), status="INVALID_SYMBOL", error="Missing symbol")
+        if float(req.size or 0) <= 0:
+            return OrderResponseModel(symbol=req.symbol, side=req.side.upper(), status="INVALID_SIZE", error="Size must be > 0")
         side_u = req.side.upper().strip()
         if side_u not in ("BUY", "SELL"):
             return OrderResponseModel(
@@ -1205,7 +1223,10 @@ async def send_order(req: SendOrderRequest):
                 error=f"Invalid side: {req.side!r}",
             )
         order_side = OrderSide.BUY if side_u == "BUY" else OrderSide.SELL
-        order_type = OrderType(req.order_type.upper()) if req.order_type else OrderType.MARKET
+        try:
+            order_type = OrderType(req.order_type.upper()) if req.order_type else OrderType.MARKET
+        except Exception:
+            return OrderResponseModel(symbol=req.symbol, side=req.side.upper(), status="INVALID_ORDER_TYPE", error=f"Invalid order_type: {req.order_type!r}")
 
         # R-02: min R:R gate — INSIDE the executor, before MT5 send.
         # Historical bug: trades executed at R:R 1.2 and 0.0 despite 1.5 setting.
@@ -1323,7 +1344,7 @@ async def send_order(req: SendOrderRequest):
 
 
 @app.delete("/api/executor/position/{position_id}")
-async def close_position(position_id: str, size: float | None = None):
+async def close_position(position_id: str, size: float | None = None, _: None = Depends(_verify_internal_request)):
     try:
         allowed, reason = _paper_demo_order_allowed()
         if not allowed or await redis.cache_get("system:kill_switch"):
@@ -1431,7 +1452,7 @@ async def close_position(position_id: str, size: float | None = None):
 
 
 @app.put("/api/executor/position/{position_id}")
-async def modify_position(position_id: str, req: ModifyPositionRequest):
+async def modify_position(position_id: str, req: ModifyPositionRequest, _: None = Depends(_verify_internal_request)):
     try:
         allowed, reason = _paper_demo_order_allowed()
         if not allowed or await redis.cache_get("system:kill_switch"):

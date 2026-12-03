@@ -217,10 +217,15 @@ async def get_position(
 @router.post("/{position_id}/close", status_code=status.HTTP_202_ACCEPTED)
 async def close_position(position_id: str) -> dict[str, str]:
     """Proxy close to the executor (DELETE …/api/executor/position/{ticket})."""
+    headers = {}
+    tok = os.getenv("NEXUS_INTERNAL_TOKEN", "").strip()
+    if tok:
+        headers["X-Nexus-Internal-Token"] = tok
     async with new_client(timeout=45.0) as client:
         try:
             resp = await client.delete(
                 f"{EXECUTOR_URL}/api/executor/position/{position_id}",
+                headers=headers,
             )
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
@@ -252,11 +257,16 @@ async def modify_position(
             "Provide at least one of sl, tp1, tp2, tp3",
         )
 
+    headers = {}
+    tok = os.getenv("NEXUS_INTERNAL_TOKEN", "").strip()
+    if tok:
+        headers["X-Nexus-Internal-Token"] = tok
     async with new_client(timeout=45.0) as client:
         try:
             resp = await client.put(
                 f"{EXECUTOR_URL}/api/executor/position/{position_id}",
                 json=exec_body,
+                headers=headers,
             )
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:

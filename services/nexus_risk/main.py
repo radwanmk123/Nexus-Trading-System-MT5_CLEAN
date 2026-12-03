@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 from shared.http_client import new_client
 import structlog
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from shared.config_loader import ConfigLoader
@@ -1117,6 +1117,14 @@ app = FastAPI(
 )
 
 
+def _verify_internal_request(x_nexus_internal_token: str | None = Header(default=None)) -> None:
+    expected = os.getenv("NEXUS_INTERNAL_TOKEN", "").strip()
+    if not expected:
+        return
+    if not x_nexus_internal_token or x_nexus_internal_token.strip() != expected:
+        raise HTTPException(status_code=401, detail="Unauthorized internal request")
+
+
 @app.get("/health")
 async def health():
     redis_ok = await redis.health_check()
@@ -1169,7 +1177,7 @@ async def get_circuit_breakers():
 
 
 @app.post("/api/risk/evaluate", response_model=EvaluateResponse)
-async def evaluate_trade(req: EvaluateRequest):
+async def evaluate_trade(req: EvaluateRequest, _: None = Depends(_verify_internal_request)):
     try:
         result = await _evaluate_proposal(req.proposal, req.state, precheck=req.precheck)
         if not req.precheck:
@@ -1220,7 +1228,7 @@ MAX_WEEKLY_DD_PCT = 6.0    # weekly drawdown budget can never exceed 6%
 
 
 @app.post("/api/risk/settings")
-async def update_settings_endpoint(patch: SettingsPatch):
+async def update_settings_endpoint(patch: SettingsPatch, _: None = Depends(_verify_internal_request)):
     """Update runtime settings from the dashboard. Only provided keys change."""
     provided = {k: v for k, v in patch.model_dump().items() if v is not None}
     # R-01: reject risk-limit raises at the API layer, not just the UI.
@@ -1265,7 +1273,7 @@ async def get_exposure():
 
 
 @app.post("/api/risk/reset-day")
-async def reset_day():
+async def reset_day(_: None = Depends(_verify_internal_request)):
     """Reset the daily risk budget so trades resume even after limits were hit.
 
     Re-baselines the day-start balance to the current equity (daily loss → 0),
@@ -1331,7 +1339,7 @@ async def reset_day():
 
 
 @app.post("/api/risk/pause")
-async def pause_trading(paused: bool = True):
+async def pause_trading(paused: bool = True, _: None = Depends(_verify_internal_request)):
     """Manually pause or resume trading (separate from the daily limits)."""
     global _trades_paused
     _trades_paused = bool(paused)

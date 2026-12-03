@@ -31,6 +31,9 @@ async def _risk_proxy(method: str, path: str, body: Any = None) -> Any:
             kwargs: dict[str, Any] = {}
             if body is not None:
                 kwargs["json"] = body
+            tok = os.getenv("NEXUS_INTERNAL_TOKEN", "").strip()
+            if tok:
+                kwargs["headers"] = {"X-Nexus-Internal-Token": tok}
             resp = await client.request(method, url, **kwargs)
             resp.raise_for_status()
             return resp.json()
