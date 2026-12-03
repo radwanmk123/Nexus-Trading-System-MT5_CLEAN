@@ -225,16 +225,39 @@ async def _trade_close_consumer() -> None:
             await log.aexception("trade_consumer.group_create_failed")
 
     await log.ainfo("trade_consumer.started", stream=STREAM)
+    _last_claim = 0.0
 
     while True:
         try:
-            entries = await redis_client.r.xreadgroup(
-                groupname=CONSUMER_GROUP,
-                consumername=CONSUMER_NAME,
-                streams={STREAM: ">"},
-                count=10,
-                block=3000,
-            )
+            import time as _time
+            now_ts = _time.monotonic()
+            if now_ts - _last_claim > 60:
+                _last_claim = now_ts
+                try:
+                    claimed = await redis_client.r.xautoclaim(
+                        STREAM, CONSUMER_GROUP, CONSUMER_NAME,
+                        min_idle_time=60000, start_id="0-0", count=20,
+                    )
+                    # redis-py returns (next_start_id, messages, deleted_ids?) depending on version
+                    claimed_msgs = claimed[1] if isinstance(claimed, (list, tuple)) and len(claimed) > 1 else []
+                    if claimed_msgs:
+                        await log.awarning("trade_consumer.claimed_pending", count=len(claimed_msgs))
+                        entries = [(STREAM, claimed_msgs)]
+                    else:
+                        entries = []
+                except Exception:
+                    entries = []
+            else:
+                entries = []
+
+            if not entries:
+                entries = await redis_client.r.xreadgroup(
+                    groupname=CONSUMER_GROUP,
+                    consumername=CONSUMER_NAME,
+                    streams={STREAM: ">"},
+                    count=10,
+                    block=3000,
+                )
             if not entries:
                 continue
 
