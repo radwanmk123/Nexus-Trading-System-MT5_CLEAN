@@ -75,9 +75,9 @@ def build_snapshot(
 ) -> tuple[pd.DataFrame, SnapshotMeta]:
     """Pull `months` of closed candles via paged API reads and save a Parquet snapshot.
 
-    Pages backwards in time using the `end` cursor (the endpoint returns the
-    newest bars before `end`, descending) until the requested horizon is
-    covered, then returns bars in ascending order.
+    Pages backwards in time using the `end` cursor. The nexus-data endpoint
+    returns the newest bars before `end` in ASC order (DESC+LIMIT for
+    correctness, then reversed server-side). Advance cursor from page's oldest bar.
     """
     end = datetime.now(timezone.utc)
     start_target = end - timedelta(days=int(months * 30.44) + 3)
@@ -90,8 +90,9 @@ def build_snapshot(
         if not batch:
             break
         rows.extend(batch)
-        oldest = _parse_ts(batch[-1]["timestamp"])
-        cursor = batch[-1]["timestamp"]
+        oldest = _parse_ts(batch[0]["timestamp"])
+        # Exclusive boundary avoids re-fetching same edge bar (API uses timestamp <= end).
+        cursor = (oldest - pd.Timedelta(microseconds=1)).isoformat()
         logger.info(
             "backtest.dataset page=%d got=%d oldest=%s total=%d",
             page, len(batch), oldest, len(rows),

@@ -34,7 +34,7 @@ export default function LiveChart() {
 
   return (
     <NeonCard
-      title="Live Chart"
+      title="Market Chart (TradingView)"
       glow="cyan"
       noPadding
       icon={

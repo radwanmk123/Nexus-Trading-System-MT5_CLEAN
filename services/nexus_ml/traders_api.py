@@ -2299,7 +2299,7 @@ async def _lifecycle_monitor() -> None:
                 continue
 
             data = resp.json()
-            nexus_positions = data.get("nexus_positions", []) or data.get("positions", [])
+            nexus_positions = data.get("nexus_positions") or []
             if not nexus_positions:
                 await r.delete(_LIFECYCLE_ALL_KEY)
                 continue

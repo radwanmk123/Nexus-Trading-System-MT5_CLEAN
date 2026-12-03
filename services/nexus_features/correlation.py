@@ -87,7 +87,7 @@ def _fetch_prices_sync(assets: dict[str, str], window_days: int = 40):
         known = [c for c in closes.columns if c in assets]
         if not known:
             return None
-        closes = closes[known].dropna(how="all").ffill().bfill()
+        closes = closes[known].dropna(how="all").ffill().dropna(how="any")
         return closes
     except Exception as exc:
         logger.warning("correlation._fetch_prices error: %s", exc)

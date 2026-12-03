@@ -28,6 +28,7 @@ from shared.events import (
 from shared.asset_specs import price_to_pips
 from shared.metrics import check_min_rr
 from shared.nexus_trades import (
+    is_nexus_comment,
     normalize_nexus_comment,
     partition_positions,
     strategy_from_comment,
@@ -896,10 +897,14 @@ async def _position_monitor() -> None:
             for p in live_positions:
                 _tracked_positions[str(p["id"])] = p
 
-            # ── Trailing SL ──────────────────────────────────────────────
-            # Move SL to breakeven once profit >= 1.5× SL distance.
-            # Trail further once profit >= 2.5× SL distance.
-            for p in live_positions:
+            nexus_positions, _ = partition_positions(live_positions)
+
+            # --- Trailing SL (Nexus-owned positions only) ---
+            # Move SL to breakeven once profit >= 1.5x SL distance.
+            # Trail further once profit >= 2.5x SL distance.
+            for p in nexus_positions:
+                if not is_nexus_comment(p.get("comment")):
+                    continue
                 try:
                     pid = str(p["id"])
                     side = str(p.get("side", "BUY"))
@@ -995,15 +1000,28 @@ async def _lifecycle_action_executor() -> None:
             import json as _json
             actions = _json.loads(raw)
             broker = await _get_broker()
+            try:
+                live_positions = await broker.get_positions()
+            except Exception:
+                log.debug("executor.lifecycle.positions_fetch_error", exc_info=True)
+                await asyncio.sleep(LIFECYCLE_POLL_SEC)
+                continue
+            nexus_positions, _ = partition_positions(live_positions)
+            owned_tickets = {str(p.get("id")) for p in nexus_positions if isinstance(p, dict)}
 
             for action_data in actions:
                 try:
-                    ticket = str(action_data.get("ticket", ""))
+                    ticket = str(action_data.get("ticket", "")).strip()
                     action = str(action_data.get("action", "HOLD"))
                     confidence = float(action_data.get("confidence", 0.0))
 
                     # Skip HOLD or low-confidence
                     if action == "HOLD" or confidence < 0.55:
+                        continue
+
+                    # Only act on Nexus-owned positions (fail-closed)
+                    if ticket not in owned_tickets:
+                        log.warning("executor.lifecycle.ownership_blocked", ticket=ticket, action=action)
                         continue
 
                     # Skip if we already acted on this ticket with this action

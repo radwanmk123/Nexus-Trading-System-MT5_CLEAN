@@ -195,7 +195,7 @@ export default function AgentConsole() {
               isConnected ? 'bg-neon-green animate-pulse' : 'bg-text-muted'
             }`}
           />
-          {isConnected ? (liveMessages.length === 0 ? 'live · idle' : 'live') : 'offline · mock'}
+          {isConnected ? (liveMessages.length === 0 ? 'live · idle' : 'live') : 'offline'}
         </span>
         <span className="text-[10px] font-mono text-text-muted">{filtered.length} msgs</span>
       </div>
