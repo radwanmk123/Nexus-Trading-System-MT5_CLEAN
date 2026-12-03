@@ -424,6 +424,8 @@ class DataStore:
         params.append(limit)
 
         rows = await self._fetch(sql, tuple(params))
+        # Fetch newest-first for LIMIT correctness, return chronological ascending.
+        rows.reverse()
         return [
             OHLCV(
                 symbol=r[0], timeframe=r[1],
