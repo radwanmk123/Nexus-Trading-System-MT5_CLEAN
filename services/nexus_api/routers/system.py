@@ -3,6 +3,7 @@ System router — health dashboard, kill-switch, auto-trade toggle, mode switch.
 """
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import structlog
@@ -155,6 +156,12 @@ async def switch_mode(
                 "PIN required to switch to live mode",
             )
         verify_pin(body.pin)
+        env_mode = os.getenv("NEXUS_TRADING_MODE", "paper").strip().lower()
+        if env_mode != "live":
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN,
+                f"LIVE mode blocked by NEXUS_TRADING_MODE={env_mode}",
+            )
 
     session = await redis.cache_get("session:state") or {}
     if isinstance(session, dict):

@@ -1111,12 +1111,26 @@ app = FastAPI(
 @app.get("/health")
 async def health():
     redis_ok = await redis.health_check()
+    paper_ok, paper_reason = _paper_demo_order_allowed()
+    try:
+        auto_trade = await _auto_trade_enabled()
+    except Exception:
+        auto_trade = False
+    try:
+        kill_switch = bool(await redis.cache_get("system:kill_switch"))
+    except Exception:
+        kill_switch = False
     return {
         "service": SERVICE_NAME,
         "status": "healthy" if redis_ok else "degraded",
         "redis": redis_ok,
         "broker": DEFAULT_BROKER,
         "broker_connected": _broker_connected,
+        "trading_mode_env": os.getenv("NEXUS_TRADING_MODE", "paper"),
+        "paper_demo_allowed": paper_ok,
+        "paper_demo_reason": paper_reason,
+        "auto_trade_enabled": auto_trade,
+        "kill_switch": kill_switch,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
