@@ -124,7 +124,7 @@ async def _auto_trade_enabled() -> bool:
         return False
 
 
-async def _risk_approve_order(req: "SendOrderRequest") -> tuple[bool, str]:
+async def _risk_approve_order(req: "SendOrderRequest") -> tuple[bool, str, float | None]:
     """Defense-in-depth: REST orders must pass nexus-risk before execution."""
     import httpx
 
@@ -154,19 +154,24 @@ async def _risk_approve_order(req: "SendOrderRequest") -> tuple[bool, str]:
                 headers=headers,
             )
             if resp.status_code != 200:
-                return False, f"Risk service rejected precheck: HTTP {resp.status_code}"
+                return False, f"Risk service rejected precheck: HTTP {resp.status_code}", None
             data = resp.json()
     except Exception as exc:
         log.warning("executor.risk_precheck.failed", error=str(exc), symbol=req.symbol)
-        return False, f"Risk precheck unavailable: {exc}"
+        return False, f"Risk precheck unavailable: {exc}", None
 
     decision = str(data.get("decision", "")).upper()
     if decision == "APPROVE":
-        return True, ""
+        approved_size = data.get("approved_size")
+        try:
+            approved_size = float(approved_size) if approved_size is not None else None
+        except Exception:
+            approved_size = None
+        return True, "", approved_size
     reason = data.get("reason") or "; ".join(
         v.get("message", "") for v in data.get("violations", []) if isinstance(v, dict)
     )
-    return False, reason or f"Risk decision={decision}"
+    return False, reason or f"Risk decision={decision}", None
 
 
 # ── Anti-stacking: one signal = one open position per symbol+direction ───────
@@ -1264,7 +1269,7 @@ async def send_order(req: SendOrderRequest, _: None = Depends(_verify_internal_r
                 error=_rr["reason"],
             )
 
-        risk_ok, risk_reason = await _risk_approve_order(req)
+        risk_ok, risk_reason, risk_approved_size = await _risk_approve_order(req)
         if not risk_ok:
             log.warning("executor.rest.risk_rejected", symbol=req.symbol, side=req.side, reason=risk_reason)
             return OrderResponseModel(
@@ -1274,11 +1279,15 @@ async def send_order(req: SendOrderRequest, _: None = Depends(_verify_internal_r
                 error=risk_reason,
             )
 
+        effective_size = float(req.size)
+        if risk_approved_size is not None and risk_approved_size > 0:
+            effective_size = min(effective_size, float(risk_approved_size))
+
         order = OrderRequest(
             symbol=req.symbol,
             side=order_side,
             order_type=order_type,
-            size=await _clamp_lot_size(req.size, req.symbol),
+            size=await _clamp_lot_size(effective_size, req.symbol),
             price=req.price,
             sl=req.sl,
             tp=req.tp,
