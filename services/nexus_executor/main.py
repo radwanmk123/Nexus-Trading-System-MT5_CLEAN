@@ -124,6 +124,46 @@ async def _auto_trade_enabled() -> bool:
         return False
 
 
+async def _risk_approve_order(req: "SendOrderRequest") -> tuple[bool, str]:
+    """Defense-in-depth: REST orders must pass nexus-risk before execution."""
+    import httpx
+
+    risk_url = os.getenv("NEXUS_RISK_URL", f"http://127.0.0.1:{os.getenv('NEXUS_RISK_PORT', '9006')}").rstrip("/")
+    side_u = req.side.upper().strip()
+    entry = float(req.price or 0)
+    if entry <= 0:
+        entry = float(req.ask or 0) if side_u == "BUY" else float(req.bid or 0)
+    proposal = {
+        "symbol": req.symbol,
+        "direction": side_u,
+        "entry": entry,
+        "sl": float(req.sl or 0),
+        "tp1": float(req.tp or 0),
+        "conviction": float(req.conviction or 0.5),
+        "size": float(req.size or 0.01),
+    }
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(
+                f"{risk_url}/api/risk/evaluate",
+                json={"proposal": proposal, "state": {}, "precheck": True},
+            )
+            if resp.status_code != 200:
+                return False, f"Risk service rejected precheck: HTTP {resp.status_code}"
+            data = resp.json()
+    except Exception as exc:
+        log.warning("executor.risk_precheck.failed", error=str(exc), symbol=req.symbol)
+        return False, f"Risk precheck unavailable: {exc}"
+
+    decision = str(data.get("decision", "")).upper()
+    if decision == "APPROVE":
+        return True, ""
+    reason = data.get("reason") or "; ".join(
+        v.get("message", "") for v in data.get("violations", []) if isinstance(v, dict)
+    )
+    return False, reason or f"Risk decision={decision}"
+
+
 # ── Anti-stacking: one signal = one open position per symbol+direction ───────
 # The 60s dedup above only stops bursts; without this check the system can
 # re-add to the same bet every TTL window (June 9-11: clusters of 6-7
@@ -503,7 +543,10 @@ async def _execution_stream_consumer() -> None:
                 )
                 continue
             symbol = event_data.get("symbol", getattr(event, "symbol", ""))
-            side = event_data.get("side", event_data.get("direction", "BUY"))
+            side = str(event_data.get("side", event_data.get("direction", "BUY")) or "BUY").upper().strip()
+            if side not in ("BUY", "SELL"):
+                log.warning("executor.stream_consumer.invalid_side", symbol=event_data.get("symbol", ""), side=side)
+                continue
             size = float(getattr(event, "approved_size", 0.01))
             entry = float(event_data.get("entry", event_data.get("price", 0)) or 0)
             sl = float(event_data.get("sl", 0) or 0)
@@ -1153,7 +1196,15 @@ async def send_order(req: SendOrderRequest):
                 ),
             )
 
-        order_side = OrderSide.BUY if req.side.upper() == "BUY" else OrderSide.SELL
+        side_u = req.side.upper().strip()
+        if side_u not in ("BUY", "SELL"):
+            return OrderResponseModel(
+                symbol=req.symbol,
+                side=req.side.upper(),
+                status="INVALID_SIDE",
+                error=f"Invalid side: {req.side!r}",
+            )
+        order_side = OrderSide.BUY if side_u == "BUY" else OrderSide.SELL
         order_type = OrderType(req.order_type.upper()) if req.order_type else OrderType.MARKET
 
         # R-02: min R:R gate — INSIDE the executor, before MT5 send.
@@ -1176,6 +1227,16 @@ async def send_order(req: SendOrderRequest):
                 side=req.side.upper(),
                 status="MIN_RR_REJECTED",
                 error=_rr["reason"],
+            )
+
+        risk_ok, risk_reason = await _risk_approve_order(req)
+        if not risk_ok:
+            log.warning("executor.rest.risk_rejected", symbol=req.symbol, side=req.side, reason=risk_reason)
+            return OrderResponseModel(
+                symbol=req.symbol,
+                side=req.side.upper(),
+                status="RISK_REJECTED",
+                error=risk_reason,
             )
 
         order = OrderRequest(

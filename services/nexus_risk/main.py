@@ -270,6 +270,7 @@ async def _sync_account_state() -> None:
 class EvaluateRequest(BaseModel):
     proposal: TradeProposal
     state: dict[str, Any] = Field(default_factory=dict)
+    precheck: bool = False
 
 
 class EvaluateResponse(BaseModel):
@@ -768,6 +769,8 @@ async def _mark_stack_cooldown(dir_key: str) -> None:
 async def _evaluate_proposal(
     proposal: TradeProposal,
     state: dict[str, Any],
+    *,
+    precheck: bool = False,
 ) -> dict[str, Any]:
     global _daily_trade_count
     merged = {**_current_state, **state}
@@ -1020,10 +1023,11 @@ async def _evaluate_proposal(
         )
 
     # Count this approval toward the daily trade cap + record for anti-stacking.
-    _daily_trade_count += 1
-    await _mark_stack_cooldown(_dir_key)
-    # Persist count to Redis so it survives service restarts (run.py respawn).
-    asyncio.ensure_future(_persist_daily_count())
+    if not precheck:
+        _daily_trade_count += 1
+        await _mark_stack_cooldown(_dir_key)
+        # Persist count to Redis so it survives service restarts (run.py respawn).
+        asyncio.ensure_future(_persist_daily_count())
 
     return {
         "decision": RiskDecision.APPROVE,
@@ -1167,8 +1171,9 @@ async def get_circuit_breakers():
 @app.post("/api/risk/evaluate", response_model=EvaluateResponse)
 async def evaluate_trade(req: EvaluateRequest):
     try:
-        result = await _evaluate_proposal(req.proposal, req.state)
-        await _cache_risk_state()
+        result = await _evaluate_proposal(req.proposal, req.state, precheck=req.precheck)
+        if not req.precheck:
+            await _cache_risk_state()
         return EvaluateResponse(**result)
     except Exception as exc:
         log.exception("risk.evaluate.error")
