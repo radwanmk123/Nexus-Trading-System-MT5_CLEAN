@@ -326,6 +326,7 @@ async def _trade_close_consumer() -> None:
                             magic=magic,
                             comment=comment,
                         )
+                        await redis_client.r.xack(STREAM, CONSUMER_GROUP, msg_id)
                         await log.ainfo(
                             "trade_consumer.persisted",
                             trade_id=trade_id,
@@ -337,8 +338,7 @@ async def _trade_close_consumer() -> None:
                         asyncio.create_task(_reconcile_after_close())
                     except Exception:
                         await log.aexception("trade_consumer.process_error", msg_id=msg_id)
-                    finally:
-                        await redis_client.r.xack(STREAM, CONSUMER_GROUP, msg_id)
+                        # Do not ACK on persistence/processing failure; message will be retried.
 
         except asyncio.CancelledError:
             break
