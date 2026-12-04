@@ -206,6 +206,8 @@ class AllTradersStatusResponse(BaseModel):
     dl: TraderStatusResponse
     rl: TraderStatusResponse
     training_in_progress: dict[str, bool] = Field(default_factory=dict)
+    # Champion Gate (2026-12-04): سياسة الجودة، المرشّحون المعلّقون، آخر الأحكام.
+    gate: dict[str, Any] = Field(default_factory=dict)
 
 
 class TradeSignalResponse(BaseModel):
@@ -368,6 +370,7 @@ async def traders_status():
             "dl": _training_status.get("dl", False),
             "rl": _training_status.get("rl", False),
         },
+        gate=_gate_status(),
     )
 
 
@@ -1480,6 +1483,17 @@ async def _autonomous_cycle(
         _autonomous_stats["errors"] += 1
 
 
+def _gate_status() -> dict[str, Any]:
+    """حالة بوابة الجودة — تُقرأ من الملفات فقط، لا تُعدّل شيئاً."""
+    try:
+        from services.nexus_ml.champion_gate import gate_status
+
+        return gate_status(Path(TRADERS_DIR))
+    except Exception:
+        logger.debug("gate status unavailable", exc_info=True)
+        return {}
+
+
 # ── Internal helpers ─────────────────────────────────────────────────────────
 
 
@@ -2101,7 +2115,17 @@ def _train_and_backtest_sync(
     else:
         return {}
 
-    trader.save()
+    # ── Champion Gate (2026-12-04) ────────────────────────────────────────
+    # سابقاً: trader.save() يُستدعى مرتين (قبل وبعد الباكتيست) فيستبدل النموذج
+    # العامل مهما كانت نتيجته. الآن: المرشّح يُكتب في challenger/ ، ثم يُقاس
+    # على test split، ولا يُرقّى إلى الإنتاج إلا إذا اجتاز بوابة الجودة.
+    from services.nexus_ml.champion_gate import challenger_path_for, promote_if_better
+
+    production_path = trader._default_path()  # noqa: SLF001 — مسار الحفظ المعتمد
+    staged_path = challenger_path_for(production_path)
+    staged_path.parent.mkdir(parents=True, exist_ok=True)
+    trader.save(staged_path)
+
     # Evaluation must use the held-out test split, not the training rows.
     _run_backtest_for_trader(
         trader,
@@ -2111,10 +2135,44 @@ def _train_and_backtest_sync(
         feature_names,
         default_symbol,
     )
-    # FIX (2026-11-22): الباكتيست يحدّث trader._performance في الذاكرة فقط.
-    # الحفظ قبل الباكتيست كان يعني ضياع المقاييس عند إعادة التشغيل
-    # (أصفار تبويب Models) — نحفظ مرة ثانية بعد اكتمال الباكتيست.
-    trader.save()
+
+    # المقاييس بعد الباكتيست كُتبت في trader._performance — نُثبّتها في ملف
+    # المرشّح قبل الحكم حتى تُقرأ المقاييس الصحيحة عند المقارنة.
+    perf = trader._performance  # noqa: SLF001
+    trader.save(staged_path)
+
+    gate_metrics = {
+        "profit_factor": float(getattr(perf, "profit_factor", 0.0) or 0.0),
+        "expectancy": float(getattr(perf, "expectancy", 0.0) or 0.0),
+        "win_rate": float(getattr(perf, "win_rate", 0.0) or 0.0),
+        "max_drawdown": float(getattr(perf, "max_drawdown", 0.0) or 0.0),
+        "total_trades": float(getattr(perf, "total_trades", 0) or 0),
+    }
+    verdict = promote_if_better(
+        champion_path=production_path,
+        challenger_path=staged_path,
+        metrics=gate_metrics,
+        model_type=model_type,
+        base_dir=production_path.parent,
+    )
+    metrics = dict(metrics or {})
+    metrics["gate"] = {
+        "promoted": verdict.promoted,
+        "code": verdict.code,
+        "reason": verdict.reason,
+        "profit_factor": gate_metrics["profit_factor"],
+        "total_trades": gate_metrics["total_trades"],
+    }
+    if verdict.promoted:
+        # النموذج العامل الحالي في الذاكرة = المرشّح الذي رُقّي
+        logger.info("gate: %s رُقّي (%s)", model_type, verdict.code)
+    else:
+        # التراجع إلى النموذج العامل السابق حتى لا يُستخدم في الجلسة نموذج مرفوض
+        reloaded = trader.load(production_path)
+        logger.warning(
+            "gate: %s مرفوض (%s) — %s | أُعيد تحميل النموذج العامل=%s",
+            model_type, verdict.code, verdict.reason, reloaded,
+        )
     return metrics
 
 
