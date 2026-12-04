@@ -289,10 +289,14 @@ def content_hash(db_path: str, dataset_id: str) -> str:
 
 
 def default_training_db() -> str:
-    configured = os.getenv("NEXUS_TRAINING_DB")
-    if configured:
-        return configured
-    return str(ROOT / "data" / "training.duckdb")
+    """T-paths (TR-01): مصدر واحد بدل قراءة متغيّر خاص بهذه الوحدة."""
+    from shared.training_paths import path_mismatch_warning, training_db_path
+
+    warning = path_mismatch_warning()
+    if warning:
+        import logging
+        logging.getLogger(__name__).warning(warning)
+    return training_db_path()
 
 
 # ─────────────────────────────────────────────────────────────────────────────

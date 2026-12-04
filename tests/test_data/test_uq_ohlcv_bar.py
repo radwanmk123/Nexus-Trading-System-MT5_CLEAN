@@ -13,6 +13,18 @@ PROD_DB = ROOT / "data" / "nexus.duckdb"
 TRAIN_DB = ROOT / "data" / "train_copy.duckdb"
 
 
+def _require(db_path: Path) -> Path:
+    """قاعدة غير موجودة = تخطٍّ لا فشل.
+
+    هذه اختبارات على بيانات إنتاجية حقيقية. غياب الملف يعني بيئة بلا
+    بيانات (clone نظيف، CI) — وليس عيباً في الكود. الفشل هنا كان يُخفي
+    نتائج حقيقية ويوهم بخلل غير موجود.
+    """
+    if not Path(db_path).exists():
+        pytest.skip(f"قاعدة بيانات غير موجودة في هذه البيئة: {db_path}")
+    return db_path
+
+
 def _dup_key_violation(con: duckdb.DuckDBPyConnection) -> bool:
     """يحاول إدراج أول صف مرة ثانية — يجب أن يُرفض بفشل قيد فريد."""
     cols = [c[0] for c in con.execute("DESCRIBE ohlcv").fetchall()]
@@ -26,7 +38,7 @@ def _dup_key_violation(con: duckdb.DuckDBPyConnection) -> bool:
 @pytest.mark.parametrize("db_path", [PROD_DB, TRAIN_DB])
 def test_no_duplicates_in_production_databases(db_path: Path):
     """مكررات (symbol,timeframe,timestamp) = 0 في القاعدتين."""
-    con = duckdb.connect(str(db_path), read_only=True)
+    con = duckdb.connect(str(_require(db_path)), read_only=True)
     dupes = con.execute(
         """
         SELECT COUNT(*) FROM (
@@ -40,7 +52,7 @@ def test_no_duplicates_in_production_databases(db_path: Path):
 @pytest.mark.parametrize("db_path", [PROD_DB, TRAIN_DB])
 def test_unique_index_exists(db_path: Path):
     """الفهرس الفريد uq_ohlcv_bar موجود فعلياً على ohlcv."""
-    con = duckdb.connect(str(db_path), read_only=True)
+    con = duckdb.connect(str(_require(db_path)), read_only=True)
     idxs = {r[0] for r in con.execute(
         "SELECT index_name FROM duckdb_indexes() WHERE table_name='ohlcv'"
     ).fetchall()}
@@ -50,7 +62,7 @@ def test_unique_index_exists(db_path: Path):
 @pytest.mark.parametrize("db_path", [PROD_DB, TRAIN_DB])
 def test_duplicate_insert_rejected(db_path: Path):
     """إدراج صف بنفس (symbol,timeframe,timestamp) الموجود يجب أن يفشل."""
-    con = duckdb.connect(str(db_path))
+    con = duckdb.connect(str(_require(db_path)))
     try:
         assert _dup_key_violation(con)
         # لا صفوف زائدة بعد المحاولة

@@ -57,8 +57,21 @@ class XGBoostDirectionModel:
         self._feature_names: list[str] = []
         self._is_fitted = False
         self._train_metrics: dict[str, float] = {}
+        self._cv_metrics: dict[str, float] = {}
+        self._metrics_scope: str = "unfitted"
 
     # ── Training ──────────────────────────────────────────────────────────
+
+    def _apply_early_stopping(self) -> None:
+        """يضبط early_stopping_rounds بطريقة تعمل مع xgboost 2.1 و3.x."""
+        value = int(self._early_stopping_rounds or 0)
+        if value <= 0:
+            self.model.set_params(early_stopping_rounds=None)
+            return
+        try:
+            self.model.set_params(early_stopping_rounds=value)
+        except Exception:  # نسخة قديمة جداً: الوسيط مدعوم في fit فقط
+            logger.debug("set_params(early_stopping_rounds) غير مدعوم في هذه النسخة")
 
     @guard
     def train(
@@ -83,17 +96,26 @@ class XGBoostDirectionModel:
 
         tscv = TimeSeriesSplit(n_splits=n_splits)
         fold_metrics: list[dict[str, float]] = []
+        best_iters: list[int] = []
 
         for fold, (train_idx, val_idx) in enumerate(tscv.split(X)):
             X_train, X_val = X[train_idx], X[val_idx]
             y_train, y_val = y[train_idx], y[val_idx]
 
-            self.model.fit(
-                X_train,
-                y_train,
-                eval_set=[(X_val, y_val)],
-                verbose=False,
-            )
+            # F1367 (2026-12-04): early_stopping_rounds كان يُستخرج من
+            # البارامترات ولا يُمرَّر إلى أي مكان => التوقيت المبكر كان
+            # معلناً وغير مُنفَّذ. يُضبط الآن على الموديل مع مجموعة تحقق
+            # منفصلة (خارج العينة) لكل طيّة.
+            #
+            # توافق النسخ: xgboost 2.1.x يقبل الوسيط في fit()، و3.x نقله
+            # إلى بارامترات الموديل ويرفضه في fit(). المسار الموحّد الذي
+            # يعمل في النسختين هو set_params + eval_set.
+            if self._early_stopping_rounds:
+                self._apply_early_stopping()
+            self.model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
+            best = getattr(self.model, "best_iteration", None)
+            if best is not None:
+                best_iters.append(int(best))
 
             y_pred = self.model.predict(X_val)
             y_prob = self.model.predict_proba(X_val)[:, 1]
@@ -108,19 +130,32 @@ class XGBoostDirectionModel:
                         fold + 1, n_splits, metrics["accuracy"],
                         metrics["f1"], metrics["log_loss"])
 
+        # مقاييس خارج العينة (out-of-fold) — هذه وحدها تصلح كتقييم للنموذج.
         self._train_metrics = {
             k: float(np.mean([m[k] for m in fold_metrics]))
             for k in fold_metrics[0]
         }
+        self._cv_metrics = dict(self._train_metrics)
+        self._metrics_scope = "out_of_fold"  # F1048/F1304: ليست in-sample
 
-        self.model.fit(
-            X, y,
-            eval_set=[(X, y)],
-            verbose=False,
-        )
+        # F1048 (2026-12-04): الـfit النهائي كان يمرر eval_set=(X, y) — أي
+        # يُوقف التدريب المبكر على نفس بيانات التدريب. الآن: عدد الأشجار
+        # يُثبَّت من متوسط أفضل تكرار في الطيّات، ويُدرَّب على كل البيانات
+        # بلا eval_set. لا in-sample early stopping.
+        if best_iters:
+            n_estimators = max(1, int(np.mean(best_iters)) + 1)
+            self.model.set_params(n_estimators=n_estimators)
+            logger.info("Final fit: n_estimators=%d (mean best_iteration+1)", n_estimators)
+        else:
+            self.model.set_params(n_estimators=getattr(self.model, "n_estimators", 300))
+
+        # إيقاف التوقيت المبكر قبل الـfit النهائي: لا eval_set هنا،
+        # وxgboost 3.x يرفض التوقيت المبكر بلا مجموعة تحقق.
+        self.model.set_params(early_stopping_rounds=None)
+        self.model.fit(X, y, verbose=False)
         self._is_fitted = True
 
-        logger.info("Final train metrics: %s", self._train_metrics)
+        logger.info("Out-of-fold metrics: %s", self._train_metrics)
         return self._train_metrics
 
     # ── Prediction ────────────────────────────────────────────────────────

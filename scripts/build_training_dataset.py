@@ -83,8 +83,12 @@ def build_dataset(symbol: str, timeframe: str, db_path: str,
                   label_mode: str = "future1",
                   tp_atr: float = 1.5, sl_atr: float = 1.0, cost: float = 0.0,
                   with_spread: bool = False,
-                  with_economic: bool = False) -> pd.DataFrame:
-    con = duckdb.connect(db_path, read_only=True)
+                  with_economic: bool = False,
+                  source_db: str | None = None) -> pd.DataFrame:
+    # T-paths (TR-01): الشموع/السبريد/التقويم تُقرأ من قاعدة المصدر،
+    # والـDataset يُكتب إلى db_path (قاعدة التدريب).
+    read_db = source_db or db_path
+    con = duckdb.connect(read_db, read_only=True)
     try:
         df = con.execute(
             """SELECT timestamp, open, high, low, close, volume FROM ohlcv
@@ -155,7 +159,7 @@ def build_dataset(symbol: str, timeframe: str, db_path: str,
     # T-edge: ميزة السبريد الحقيقي (من تِكات الوسيط عبر spread_by_minute)
     if with_spread:
         try:
-            scon = duckdb.connect(db_path, read_only=True)
+            scon = duckdb.connect(read_db, read_only=True)
             spr = scon.execute(
                 "SELECT minute, avg_spread FROM spread_by_minute WHERE symbol=?",
                 [symbol],
@@ -348,7 +352,13 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--symbol", default="XAUUSD")
     ap.add_argument("--timeframe", default="M5")
-    ap.add_argument("--db", default=os.getenv("NEXUS_DATASET_DB", str(ROOT / "data" / "nexus.duckdb")))
+    # T-paths (TR-01): الكتابة إلى قاعدة التدريب نفسها التي تقرأها البوابة.
+    # الشموع تُقرأ من --source-db (nexus.duckdb) والـDataset يُكتب إلى
+    # data/training.duckdb (أو NEXUS_TRAINING_DB).
+    ap.add_argument("--db", default=None,
+                    help="قاعدة التدريب (افتراضي NEXUS_TRAINING_DB أو data/training.duckdb)")
+    ap.add_argument("--source-db", default=None,
+                    help="قاعدة OHLCV الخام (افتراضي NEXUS_SOURCE_DB أو data/nexus.duckdb)")
     ap.add_argument("--data-source", default="broker_files+live_duckdb")
     ap.add_argument("--rebuild", action="store_true", help="حذف وصف dataset_id من جديد")
     ap.add_argument("--label-mode", default="future1", choices=["future1", "triple_barrier"])
@@ -360,6 +370,16 @@ def main() -> None:
     ap.add_argument("--with-spread", action="store_true", help="إضافة ميزة السبريد الحقيقي (نطاق 2026-01-28+)")
     ap.add_argument("--with-economic", action="store_true", help="T16.6: ميزات التقويم الاقتصادي من economic_events")
     args = ap.parse_args()
+    from shared.training_paths import (
+        path_mismatch_warning, source_db_path, training_db_path,
+    )
+
+    warning = path_mismatch_warning()
+    if warning:
+        print(warning)
+    args.db = training_db_path(args.db)
+    args.source_db = source_db_path(args.source_db)
+    print(f"[build] source(OHLCV)={args.source_db} -> dataset={args.db}")
     horizon = args.horizon if args.horizon is not None else LABEL_HORIZONS_BARS["live_history"]
     label_config = {"mode": args.label_mode, "horizon": horizon,
                     "tp_atr": args.tp_atr, "sl_atr": args.sl_atr, "cost": args.cost,
@@ -380,7 +400,8 @@ def main() -> None:
 
     data = build_dataset(args.symbol, args.timeframe, args.db, feature_names,
                          horizon, args.label_mode, args.tp_atr, args.sl_atr, args.cost,
-                         with_spread=args.with_spread, with_economic=args.with_economic)
+                         with_spread=args.with_spread, with_economic=args.with_economic,
+                         source_db=args.source_db)
 
     dist = label_distribution(data["label"].to_numpy())
     assert_class_minimum(data["label"].to_numpy())
