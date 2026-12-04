@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
@@ -177,6 +178,9 @@ class RedisClient:
         block_ms: int = 2000,
         auto_ack: bool = False,
         ack_on_parse_error: bool = True,
+        reclaim_min_idle_ms: int = 0,
+        reclaim_interval_sec: float = 30.0,
+        reclaim_count: int | None = None,
     ) -> AsyncIterator[StreamMessage]:
         """Yield StreamMessage from a consumer-group read loop.
 
@@ -187,17 +191,50 @@ class RedisClient:
         stream_key = str(stream)
         await self.ensure_consumer_group(stream_key, group)
 
+        reclaim_enabled = int(reclaim_min_idle_ms) > 0
+        next_reclaim_at = 0.0  # monotonic; first eligible pass reclaims immediately
+        effective_reclaim_count = count if reclaim_count is None else max(1, int(reclaim_count))
+        reclaim_interval = max(0.0, float(reclaim_interval_sec))
+
         while True:
             try:
-                entries = await self.r.xreadgroup(
-                    groupname=group,
-                    consumername=consumer,
-                    streams={stream_key: ">"},
-                    count=count,
-                    block=block_ms,
-                )
+                entries = []
+                if reclaim_enabled:
+                    now = time.monotonic()
+                    if now >= next_reclaim_at:
+                        next_reclaim_at = now + reclaim_interval
+                        try:
+                            claimed = await self.r.xautoclaim(
+                                stream_key,
+                                group,
+                                consumer,
+                                min_idle_time=int(reclaim_min_idle_ms),
+                                start_id="0-0",
+                                count=effective_reclaim_count,
+                            )
+                            claimed_msgs = claimed[1] if isinstance(claimed, (list, tuple)) and len(claimed) > 1 else []
+                            if claimed_msgs:
+                                entries = [(stream_key, claimed_msgs)]
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            await logger.awarning(
+                                "redis.stream.reclaim_error",
+                                stream=stream_key,
+                                group=group,
+                                consumer=consumer,
+                            )
+
                 if not entries:
-                    continue
+                    entries = await self.r.xreadgroup(
+                        groupname=group,
+                        consumername=consumer,
+                        streams={stream_key: ">"},
+                        count=count,
+                        block=block_ms,
+                    )
+                    if not entries:
+                        continue
                 for _stream_name, messages in entries:
                     for msg_id, fields in messages:
                         message: StreamMessage | None = None
