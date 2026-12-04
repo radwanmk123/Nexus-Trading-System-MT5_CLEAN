@@ -205,3 +205,33 @@ def test_archive_path_is_unique_and_typed(tmp_path):
     assert a.parent.name == "archive"
     assert a.suffix == ".pkl"
     assert a != archive_path_for(p, ts=1_000_000)
+
+
+# ── 4. تطابق مسار الحفظ مع بوابة الجودة لكل نوع (انحدار 2026-12-04) ────────
+
+def test_default_path_matches_save_for_every_trader(tmp_path):
+    """``_default_path()`` يجب أن يطابق الملف الذي تكتبه ``save()`` فعلاً.
+
+    الخلل الذي أُصلح: DL/RL كانا يكتبان ``dl_transformer.pkl`` / ``rl_ppo.pkl``
+    بينما ``_default_path()`` يعيد ``{model_name}.pkl`` ⇒ بوابة الجودة تفحص
+    ملفاً غير موجود فتُرقّي كل شيء تلقائياً (FIRST_CHAMPION).
+    """
+    pytest.importorskip("torch")
+    from services.nexus_ml.traders.base_trader import BaseModelTrader
+
+    expected = {"ml": "{model_name}.pkl", "dl": "dl_transformer.pkl", "rl": "rl_ppo.pkl"}
+    assert BaseModelTrader.LEGACY_FILENAMES == expected
+
+    from services.nexus_ml.traders.dl_trader import DLTrader
+    from services.nexus_ml.traders.ml_trader import MLTrader
+    from services.nexus_ml.traders.rl_trader import RLTrader
+
+    for cls in (MLTrader, DLTrader, RLTrader):
+        model_dir = tmp_path / cls.__name__
+        trader = cls(model_dir=model_dir)
+        default = trader._default_path()
+        trader.save()
+        produced = {p.name for p in model_dir.glob("*.pkl")}
+        assert produced == {default.name}, (
+            f"{cls.__name__}: الحفظ أنتج {produced} والبوابة تفحص {default.name}"
+        )

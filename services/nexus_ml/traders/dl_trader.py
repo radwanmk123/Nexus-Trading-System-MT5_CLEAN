@@ -479,6 +479,8 @@ class DLTrader(BaseModelTrader):
     # ── Persistence ──────────────────────────────────────────────────────
 
     def save(self, path: Path | None = None) -> None:
+        # مسار الحفظ الافتراضي يبقى "dl_transformer.pkl" للتوافق مع
+        # services/nexus_api/routers/capabilities.py والمخزون القديم.
         p = path or self.model_dir / "dl_transformer.pkl"
         state = {
             "model_state_dict": self._model.state_dict() if self._model else None,

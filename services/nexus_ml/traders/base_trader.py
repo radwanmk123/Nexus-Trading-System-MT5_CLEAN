@@ -321,5 +321,21 @@ class BaseModelTrader(ABC):
         deduped.reverse()
         self._recent_signals = deduped[-50:]
 
+    # اسم ملف الحفظ التقليدي لكل نوع (subclass) — يجب أن يطابق ما تكتبه
+    # دالة save() فعلاً، وإلا تعمل بوابة الجودة على ملف غير الملف المستخدم.
+    LEGACY_FILENAMES: dict[str, str] = {
+        "ml": "{model_name}.pkl",          # XGB_LGBM_SLTP.pkl
+        "dl": "dl_transformer.pkl",
+        "rl": "rl_ppo.pkl",
+    }
+
     def _default_path(self) -> Path:
-        return self.model_dir / f"{self.model_name}.pkl"
+        """المسار الذي يكتبه/يقرأه save()/load() فعلاً عند غياب path.
+
+        FIX (2026-12-04): كان يعيد دائماً ``{model_name}.pkl`` بينما DL/RL
+        يكتبان ``dl_transformer.pkl`` / ``rl_ppo.pkl``. نتيجة ذلك أن بوابة
+        الجودة كانت تعمل على اسم ملف لا يُكتب ولا يُقرأ ⇒ كل تدريب DL/RL
+        يُرقّى تلقائياً والملف العامل الحقيقي لا يُفحص. مسار واحد الآن.
+        """
+        template = self.LEGACY_FILENAMES.get(self.model_type, "{model_name}.pkl")
+        return self.model_dir / template.format(model_name=self.model_name)

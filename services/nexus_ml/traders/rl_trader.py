@@ -667,6 +667,8 @@ class RLTrader(BaseModelTrader):
     # ── Persistence ──────────────────────────────────────────────────────
 
     def save(self, path: Path | None = None) -> None:
+        # مسار الحفظ الافتراضي يبقى "rl_ppo.pkl" للتوافق مع
+        # services/nexus_api/routers/capabilities.py والمخزون القديم.
         p = path or self.model_dir / "rl_ppo.pkl"
         state = {
             "model_state_dict": self._model.state_dict() if self._model else None,
