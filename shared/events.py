@@ -196,6 +196,9 @@ class TradeCloseEvent(Event):
     position_id: int = 0
     magic: int = 0
     comment: str = ""
+    # Canonical close identity for idempotent TRADE_CLOSE processing.
+    # Preferred: deal:<deal_ticket>; fallback is deterministic from position/trade/time/size.
+    close_id: str = ""
 
 
 # ── System Events ────────────────────────────────────────────────────────────

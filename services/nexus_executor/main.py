@@ -7,10 +7,13 @@ a background Redis Stream consumer that processes approved risk decisions.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import structlog
@@ -65,6 +68,272 @@ DEFAULT_BROKER = os.getenv("NEXUS_DEFAULT_BROKER", os.getenv("DEFAULT_BROKER", "
 CONSUMER_GROUP = "nexus-executor-group"
 CONSUMER_NAME = "nexus-executor-1"
 DEDUP_TTL_SEC = int(os.getenv("NEXUS_ORDER_DEDUP_TTL_SEC", "60"))
+TRADE_CLOSE_OUTBOX_DIR = Path(
+    os.getenv(
+        "NEXUS_EXECUTOR_OUTBOX_DIR",
+        str(Path(__file__).resolve().parents[2] / "data" / "executor_outbox" / "trade_close"),
+    )
+)
+TRADE_CLOSE_OUTBOX_DRAIN_SEC = float(os.getenv("NEXUS_EXECUTOR_OUTBOX_DRAIN_SEC", "15"))
+TRADE_CLOSE_OUTBOX_MAX_ATTEMPTS = int(os.getenv("NEXUS_EXECUTOR_OUTBOX_MAX_ATTEMPTS", "50"))
+_RECENT_TRADE_CLOSE_EMITS: dict[str, float] = {}
+_RECENT_TRADE_CLOSE_EMIT_TTL_SEC = int(os.getenv("NEXUS_TRADE_CLOSE_EMIT_TTL_SEC", "3600"))
+_TRADE_CLOSE_OUTBOX_LOCK = asyncio.Lock()
+
+
+def _normalize_close_field(value: Any) -> str:
+    if value is None:
+        return ""
+    s = str(value).strip()
+    if not s or s in {"0", "0.0"}:
+        return ""
+    return s
+
+
+def _canonical_trade_close_id(event: TradeCloseEvent) -> str:
+    explicit = _normalize_close_field(getattr(event, "close_id", ""))
+    if explicit:
+        return explicit
+
+    deal_ticket = int(getattr(event, "deal_ticket", 0) or 0)
+    if deal_ticket > 0:
+        return f"deal:{deal_ticket}"
+
+    position_id = int(getattr(event, "position_id", 0) or 0)
+    trade_id = _normalize_close_field(getattr(event, "trade_id", ""))
+    symbol = _normalize_close_field(getattr(event, "symbol", "")).upper()
+    side = _normalize_close_field(getattr(event, "side", "")).upper()
+    opened_at = _normalize_close_field(getattr(event, "opened_at", ""))
+    closed_at = _normalize_close_field(getattr(event, "timestamp", ""))
+    exit_price = float(getattr(event, "exit_price", 0) or 0)
+    pnl_usd = float(getattr(event, "pnl_usd", 0) or 0)
+    size = float(getattr(event, "size", 0) or 0)
+    reason = _normalize_close_field(getattr(event, "reason", ""))
+
+    if position_id > 0 or trade_id:
+        base = (
+            f"pos:{position_id}|trade:{trade_id}|sym:{symbol}|side:{side}|"
+            f"opened:{opened_at}|exit:{exit_price:.5f}|pnl:{pnl_usd:.2f}|size:{size:.4f}|reason:{reason}"
+        )
+    else:
+        base = (
+            f"fallback|sym:{symbol}|side:{side}|opened:{opened_at}|closed:{closed_at}|"
+            f"exit:{exit_price:.5f}|pnl:{pnl_usd:.2f}|size:{size:.4f}|reason:{reason}"
+        )
+    digest = hashlib.sha256(base.encode("utf-8")).hexdigest()[:24]
+    return f"close:{digest}"
+
+
+def _trade_close_outbox_path(close_id: str) -> Path:
+    safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in close_id).strip("._")
+    if not safe:
+        safe = hashlib.sha256(close_id.encode("utf-8", "ignore")).hexdigest()[:24]
+    return TRADE_CLOSE_OUTBOX_DIR / f"{safe}.json"
+
+
+def _remember_trade_close_emit(close_id: str) -> None:
+    if not close_id:
+        return
+    now = time.time()
+    _RECENT_TRADE_CLOSE_EMITS[close_id] = now
+    # opportunistic prune
+    if len(_RECENT_TRADE_CLOSE_EMITS) > 5000:
+        cutoff = now - _RECENT_TRADE_CLOSE_EMIT_TTL_SEC
+        stale = [k for k, ts in _RECENT_TRADE_CLOSE_EMITS.items() if ts < cutoff]
+        for k in stale:
+            _RECENT_TRADE_CLOSE_EMITS.pop(k, None)
+
+
+def _seen_recent_trade_close_emit(close_id: str) -> bool:
+    if not close_id:
+        return False
+    ts = _RECENT_TRADE_CLOSE_EMITS.get(close_id)
+    if ts is None:
+        return False
+    if time.time() - ts > _RECENT_TRADE_CLOSE_EMIT_TTL_SEC:
+        _RECENT_TRADE_CLOSE_EMITS.pop(close_id, None)
+        return False
+    return True
+
+
+async def _enqueue_trade_close_outbox(event: TradeCloseEvent, close_id: str, error: str = "") -> Path:
+    TRADE_CLOSE_OUTBOX_DIR.mkdir(parents=True, exist_ok=True)
+    path = _trade_close_outbox_path(close_id)
+    payload = event.model_dump(mode="json")
+    payload["close_id"] = close_id
+    envelope = {
+        "schema": 1,
+        "close_id": close_id,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "attempts": 0,
+        "last_error": str(error)[:1000],
+        "event": payload,
+    }
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    data = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
+
+    async with _TRADE_CLOSE_OUTBOX_LOCK:
+        if path.exists():
+            return path
+        def _write() -> None:
+            with tmp.open("w", encoding="utf-8") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+
+        await asyncio.to_thread(_write)
+    log.warning(
+        "executor.trade_close.outbox_enqueued",
+        close_id=close_id,
+        trade_id=getattr(event, "trade_id", ""),
+        symbol=getattr(event, "symbol", ""),
+        path=str(path),
+        error=str(error)[:300],
+    )
+    return path
+
+
+async def _publish_trade_close_event(
+    event: TradeCloseEvent,
+    *,
+    source_path: str,
+) -> dict[str, Any]:
+    close_id = _canonical_trade_close_id(event)
+    try:
+        event.close_id = close_id
+    except Exception:
+        pass
+
+    if _seen_recent_trade_close_emit(close_id):
+        log.info(
+            "executor.trade_close.duplicate_publish_skipped",
+            close_id=close_id,
+            trade_id=getattr(event, "trade_id", ""),
+            symbol=getattr(event, "symbol", ""),
+            source=source_path,
+        )
+        return {"published": True, "pending": False, "close_id": close_id, "duplicate": True}
+
+    try:
+        await redis.publish_event(RedisStream.TRADE_CLOSE, event)
+        _remember_trade_close_emit(close_id)
+        # best effort remove outbox file if present
+        path = _trade_close_outbox_path(close_id)
+        try:
+            if path.exists():
+                path.unlink()
+        except Exception:
+            pass
+        return {"published": True, "pending": False, "close_id": close_id, "duplicate": False}
+    except Exception as exc:
+        outbox_path = None
+        outbox_error = None
+        try:
+            outbox_path = await _enqueue_trade_close_outbox(event, close_id, error=str(exc))
+        except Exception as outbox_exc:
+            outbox_error = str(outbox_exc)
+            log.error(
+                "executor.trade_close.outbox_enqueue_failed",
+                close_id=close_id,
+                trade_id=getattr(event, "trade_id", ""),
+                symbol=getattr(event, "symbol", ""),
+                source=source_path,
+                publish_error=str(exc),
+                outbox_error=outbox_error,
+            )
+        # Do NOT mark as emitted here: pending outbox must still be drainable.
+        log.warning(
+            "executor.trade_close.publish_deferred",
+            close_id=close_id,
+            trade_id=getattr(event, "trade_id", ""),
+            symbol=getattr(event, "symbol", ""),
+            source=source_path,
+            outbox=str(outbox_path) if outbox_path else "",
+            error=str(exc),
+            outbox_error=outbox_error,
+        )
+        return {
+            "published": False,
+            "pending": True,
+            "close_id": close_id,
+            "duplicate": False,
+            "error": str(exc),
+            "outbox_path": str(outbox_path) if outbox_path else "",
+            "outbox_error": outbox_error,
+        }
+
+
+async def _drain_trade_close_outbox_once(limit: int = 20) -> dict[str, int]:
+    stats = {"scanned": 0, "published": 0, "pending": 0, "failed": 0}
+    if not TRADE_CLOSE_OUTBOX_DIR.exists():
+        return stats
+    files = sorted(TRADE_CLOSE_OUTBOX_DIR.glob("*.json"))[:limit]
+    for path in files:
+        stats["scanned"] += 1
+        try:
+            envelope = json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))
+            event_payload = envelope.get("event") if isinstance(envelope, dict) else None
+            if not isinstance(event_payload, dict):
+                stats["failed"] += 1
+                continue
+            event_payload.setdefault("event_type", "trade_close")
+            event = TradeCloseEvent.model_validate(event_payload)
+            close_id = _canonical_trade_close_id(event)
+            event.close_id = close_id
+            if _seen_recent_trade_close_emit(close_id):
+                try:
+                    path.unlink()
+                except Exception:
+                    pass
+                stats["published"] += 1
+                continue
+            await redis.publish_event(RedisStream.TRADE_CLOSE, event)
+            _remember_trade_close_emit(close_id)
+            try:
+                path.unlink()
+            except Exception:
+                pass
+            stats["published"] += 1
+        except Exception as exc:
+            stats["failed"] += 1
+            try:
+                envelope = json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))
+                if isinstance(envelope, dict):
+                    envelope["attempts"] = int(envelope.get("attempts", 0) or 0) + 1
+                    envelope["last_error"] = str(exc)[:1000]
+                    envelope["last_attempt_at"] = datetime.now(timezone.utc).isoformat()
+                    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+                    data = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
+                    def _rewrite() -> None:
+                        with tmp.open("w", encoding="utf-8") as f:
+                            f.write(data)
+                            f.flush()
+                            os.fsync(f.fileno())
+                        os.replace(tmp, path)
+                    await asyncio.to_thread(_rewrite)
+            except Exception:
+                pass
+            log.warning("executor.trade_close.outbox_drain_failed", path=str(path), error=str(exc))
+    try:
+        stats["pending"] = len(list(TRADE_CLOSE_OUTBOX_DIR.glob("*.json")))
+    except Exception:
+        pass
+    return stats
+
+
+async def _trade_close_outbox_drain_loop() -> None:
+    await asyncio.sleep(3)
+    while True:
+        try:
+            stats = await _drain_trade_close_outbox_once()
+            if stats.get("published") or stats.get("failed"):
+                log.info("executor.trade_close.outbox_drain", **stats)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.warning("executor.trade_close.outbox_drain_loop_error", exc_info=True)
+        await asyncio.sleep(TRADE_CLOSE_OUTBOX_DRAIN_SEC)
 
 
 # ── Order Deduplication ───────────────────────────────────────────────────────
@@ -579,11 +848,12 @@ async def _execution_stream_consumer() -> None:
     await redis.connect()
     log.info("executor.stream_consumer.started")
 
-    async for event in redis.subscribe_stream(
+    async for msg in redis.consume_stream(
         RedisStream.RISK_DECISION,
         CONSUMER_GROUP,
         CONSUMER_NAME,
     ):
+        event = msg.event
         try:
             decision = getattr(event, "decision", "")
             if decision != "APPROVE":
@@ -752,6 +1022,12 @@ async def _execution_stream_consumer() -> None:
 
         except Exception:
             log.exception("executor.stream_consumer.error")
+        finally:
+            # P0-B: explicit ack (preserve legacy at-most-once until PEL reclaim/DLQ).
+            try:
+                await msg.ack()
+            except Exception:
+                log.warning("executor.stream_consumer.ack_failed", msg_id=getattr(msg, "msg_id", ""))
 
 
 # ── Position Monitor (detect SL/TP closes by broker) ─────────────────────────
@@ -936,7 +1212,15 @@ async def _position_monitor() -> None:
                             ),
                         },
                     )
-                    await redis.publish_event(RedisStream.TRADE_CLOSE, close_event)
+                    publish_result = await _publish_trade_close_event(
+                        close_event, source_path="position_monitor"
+                    )
+                    if publish_result.get("pending"):
+                        log.warning(
+                            "executor.position_monitor.trade_close_pending",
+                            position_id=pid,
+                            close_id=publish_result.get("close_id"),
+                        )
                     del _tracked_positions[pid]
 
             for p in live_positions:
@@ -1147,16 +1431,24 @@ async def _lifecycle_action_executor() -> None:
 async def lifespan(app: FastAPI):
     await redis.connect()
     log.info("executor.service.started", port=SERVICE_PORT, broker=DEFAULT_BROKER)
+    try:
+        drain_stats = await _drain_trade_close_outbox_once(limit=100)
+        if drain_stats.get("scanned"):
+            log.info("executor.trade_close.outbox_startup_drain", **drain_stats)
+    except Exception:
+        log.warning("executor.trade_close.outbox_startup_drain_failed", exc_info=True)
     consumer_task = asyncio.create_task(_execution_stream_consumer())
     monitor_task = asyncio.create_task(_position_monitor())
     lifecycle_task = asyncio.create_task(_lifecycle_action_executor())
+    outbox_drain_task = asyncio.create_task(_trade_close_outbox_drain_loop())
     try:
         yield
     finally:
+        outbox_drain_task.cancel()
         lifecycle_task.cancel()
         monitor_task.cancel()
         consumer_task.cancel()
-        for t in (lifecycle_task, monitor_task, consumer_task):
+        for t in (outbox_drain_task, lifecycle_task, monitor_task, consumer_task):
             try:
                 await t
             except asyncio.CancelledError:
@@ -1529,13 +1821,35 @@ async def close_position(position_id: str, size: float | None = None, _: None = 
                     "strategy": str(meta.get("strategy", "") or ""),
                 },
             )
-            await redis.publish_event(RedisStream.TRADE_CLOSE, close_event)
+            publish_result = await _publish_trade_close_event(
+                close_event, source_path="rest_close_position"
+            )
+            # Suppress monitor duplicate for the same close/position.
+            _remember_trade_close_emit(publish_result.get("close_id", ""))
+            tracked_key = str(raw.get("ticket", position_id))
+            _tracked_positions.pop(tracked_key, None)
+            _tracked_positions.pop(str(position_id), None)
+
+            response = {
+                "order_id": result.order_id,
+                "status": result.status.value,
+                "fill_price": result.fill_price,
+                "error": result.error,
+                "close_id": publish_result.get("close_id", ""),
+                "trade_close_published": bool(publish_result.get("published")),
+                "trade_close_publish_pending": bool(publish_result.get("pending")),
+            }
+            if publish_result.get("pending"):
+                response["warning"] = "broker_close_committed_but_trade_close_publish_pending"
+            return response
 
         return {
             "order_id": result.order_id,
             "status": result.status.value,
             "fill_price": result.fill_price,
             "error": result.error,
+            "trade_close_published": False,
+            "trade_close_publish_pending": False,
         }
     except Exception as exc:
         log.exception("executor.close_position.error")

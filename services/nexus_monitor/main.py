@@ -192,11 +192,12 @@ async def _trade_close_listener() -> None:
     from shared.constants import RedisStream
 
     log.info("monitor.trade_close_listener.started")
-    async for event in redis.subscribe_stream(
+    async for msg in redis.consume_stream(
         RedisStream.TRADE_CLOSE,
         "nexus-monitor-group",
         "nexus-monitor-1",
     ):
+        event = msg.event
         try:
             data = event.data if isinstance(getattr(event, "data", None), dict) else {}
             trade_data = {
@@ -209,10 +210,13 @@ async def _trade_close_listener() -> None:
             deal_ticket = int(getattr(event, "deal_ticket", 0) or data.get("deal_ticket", 0) or 0)
             position_id = int(getattr(event, "position_id", 0) or data.get("position_id", 0) or 0)
             trade_id = str(getattr(event, "trade_id", "") or data.get("trade_id", "") or "")
+            close_id = str(getattr(event, "close_id", "") or data.get("close_id", "") or "").strip()
 
             # Idempotency guard: redelivered trade_close must not double-count
             # metrics or send duplicate Telegram alerts.
-            if deal_ticket > 0:
+            if close_id:
+                dedup_identity = f"close:{close_id}"
+            elif deal_ticket > 0:
                 dedup_identity = f"deal:{deal_ticket}"
             elif position_id > 0 or trade_id:
                 dedup_identity = f"pos:{int(position_id)}:trade:{trade_id}"
@@ -228,13 +232,20 @@ async def _trade_close_listener() -> None:
                     log.warning("monitor.trade_close.dedup_check_failed_failopen", symbol=trade_data["symbol"], exc_info=True)
                     is_new = True
                 if not is_new:
-                    log.info("monitor.trade_close.duplicate_ignored", symbol=trade_data["symbol"], trade_id=trade_id, deal_ticket=deal_ticket)
+                    log.info("monitor.trade_close.duplicate_ignored", symbol=trade_data["symbol"], trade_id=trade_id, deal_ticket=deal_ticket, close_id=close_id)
+                    await msg.ack()
                     continue
 
             metrics.update_trade_metrics(trade_data)
             await telegram.alert_trade_closed(trade_data)
+            await msg.ack()
         except Exception:
             log.exception("monitor.trade_close_listener.error")
+            # Preserve legacy at-most-once behavior until P0-B adds PEL reclaim/DLQ.
+            try:
+                await msg.ack()
+            except Exception:
+                log.warning("monitor.trade_close_listener.ack_failed")
 
 
 # ── Lifespan ──────────────────────────────────────────────────────────────────

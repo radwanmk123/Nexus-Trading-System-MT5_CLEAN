@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from dataclasses import dataclass, field
 from typing import Any, AsyncIterator
 
 import redis.asyncio as aioredis
@@ -22,6 +23,24 @@ from .constants import REDIS_KEY_PREFIX, STREAM_MAX_LEN, RedisStream
 from .events import Event, parse_event
 
 logger = structlog.get_logger(__name__)
+
+
+@dataclass
+class StreamMessage:
+    event: Event
+    msg_id: str
+    stream: str
+    group: str
+    consumer: str
+    fields: dict[str, Any] = field(default_factory=dict)
+    _acked: bool = False
+    _redis: Any = None
+
+    async def ack(self) -> None:
+        if self._acked or self._redis is None:
+            return
+        await self._redis.xack(self.stream, self.group, self.msg_id)
+        self._acked = True
 
 
 class RedisClient:
@@ -136,7 +155,35 @@ class RedisClient:
         count: int = 10,
         block_ms: int = 2000,
     ) -> AsyncIterator[Event]:
-        """Yield parsed Events from a consumer-group read loop."""
+        """Yield parsed Events from a consumer-group read loop (legacy auto-ack)."""
+        async for msg in self.consume_stream(
+            stream,
+            group,
+            consumer,
+            count=count,
+            block_ms=block_ms,
+            auto_ack=True,
+            ack_on_parse_error=True,
+        ):
+            yield msg.event
+
+    async def consume_stream(
+        self,
+        stream: str | RedisStream,
+        group: str,
+        consumer: str,
+        *,
+        count: int = 10,
+        block_ms: int = 2000,
+        auto_ack: bool = False,
+        ack_on_parse_error: bool = True,
+    ) -> AsyncIterator[StreamMessage]:
+        """Yield StreamMessage from a consumer-group read loop.
+
+        Backward-compatible companion to subscribe_stream():
+        - subscribe_stream() keeps legacy auto-ack behavior.
+        - consume_stream() allows explicit msg.ack() for at-least-once handling.
+        """
         stream_key = str(stream)
         await self.ensure_consumer_group(stream_key, group)
 
@@ -153,17 +200,55 @@ class RedisClient:
                     continue
                 for _stream_name, messages in entries:
                     for msg_id, fields in messages:
+                        message: StreamMessage | None = None
                         try:
                             event = parse_event(fields)
-                            yield event
-                        except Exception:
+                            message = StreamMessage(
+                                event=event,
+                                msg_id=msg_id,
+                                stream=stream_key,
+                                group=group,
+                                consumer=consumer,
+                                fields=fields,
+                                _redis=self.r,
+                            )
+                            yield message
+                            if auto_ack:
+                                await message.ack()
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as exc:
+                            is_parse_error = message is None
                             await logger.awarning(
-                                "redis.stream.parse_error",
+                                "redis.stream.parse_error" if is_parse_error else "redis.stream.handler_error",
                                 stream=stream_key,
                                 msg_id=msg_id,
+                                error=str(exc),
                             )
+                            if is_parse_error and ack_on_parse_error:
+                                try:
+                                    await self.r.xack(stream_key, group, msg_id)
+                                except Exception:
+                                    await logger.awarning(
+                                        "redis.stream.ack_failed",
+                                        stream=stream_key,
+                                        msg_id=msg_id,
+                                    )
+                            elif (not is_parse_error) and auto_ack:
+                                # Preserve legacy subscribe_stream behavior: avoid crashing loop
+                                # and ack to prevent poison-message infinite redelivery.
+                                try:
+                                    await self.r.xack(stream_key, group, msg_id)
+                                except Exception:
+                                    await logger.awarning(
+                                        "redis.stream.ack_failed",
+                                        stream=stream_key,
+                                        msg_id=msg_id,
+                                    )
+                            # Manual mode + handler error: no ack (at-least-once). Continue loop.
                         finally:
-                            await self.r.xack(stream_key, group, msg_id)
+                            # No implicit ack for manual mode; caller controls ack.
+                            pass
             except asyncio.CancelledError:
                 raise
             except Exception:

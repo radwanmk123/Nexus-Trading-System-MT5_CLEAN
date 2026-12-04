@@ -375,6 +375,7 @@ async def _risk_stream_consumer() -> None:
                             data={},
                         )
                         await redis.publish_event(RedisStream.RISK_DECISION, reject_event)
+                        await msg.ack()
                         continue
                     log.info("risk.decision_engine_pass", symbol=event.symbol, trace=decision.gate_trace)
                 except Exception:
@@ -389,6 +390,7 @@ async def _risk_stream_consumer() -> None:
                 "conviction": float(getattr(event, "conviction", 0)),
             }
             if proposal_data["entry"] == 0 or proposal_data["sl"] == 0:
+                await msg.ack()
                 continue
 
             proposal = TradeProposal(**proposal_data)
@@ -420,9 +422,15 @@ async def _risk_stream_consumer() -> None:
                 },
             )
             await redis.publish_event(RedisStream.RISK_DECISION, decision_event)
+            await msg.ack()
 
         except Exception:
             log.exception("risk.stream_consumer.error")
+            # Preserve legacy at-most-once behavior until P0-B adds PEL reclaim/DLQ.
+            try:
+                await msg.ack()
+            except Exception:
+                log.warning("risk.stream_consumer.ack_failed")
 
 
 # ── Trade-close stream consumer — feeds anti-tilt + circuit-breaker ─────────
@@ -489,11 +497,12 @@ async def _trade_close_consumer() -> None:
     """
     await redis.connect()
     log.info("risk.trade_close_consumer.started")
-    async for event in redis.subscribe_stream(
+    async for msg in redis.consume_stream(
         RedisStream.TRADE_CLOSE,
         _TRADE_CLOSE_CG,
         _TRADE_CLOSE_CN,
     ):
+        event = msg.event
         try:
             data = event.data if isinstance(event.data, dict) else {}
             pnl_usd = float(getattr(event, "pnl_usd", 0) or data.get("pnl_usd", 0) or 0)
@@ -503,6 +512,7 @@ async def _trade_close_consumer() -> None:
             deal_ticket = int(getattr(event, "deal_ticket", 0) or data.get("deal_ticket", 0) or 0)
             position_id = int(getattr(event, "position_id", 0) or data.get("position_id", 0) or 0)
             trade_id = str(getattr(event, "trade_id", "") or data.get("trade_id", "") or "")
+            close_id = str(getattr(event, "close_id", "") or data.get("close_id", "") or "").strip()
 
             # 0. Nexus-only gate: the position monitor publishes closes for
             # EVERY position on the account, including manual/other-EA trades
@@ -521,7 +531,9 @@ async def _trade_close_consumer() -> None:
 
             # 0a. Idempotency guard: trade_close may be republished/redelivered.
             # Mutations below must run at most once per closed deal.
-            if deal_ticket > 0:
+            if close_id:
+                dedup_identity = f"close:{close_id}"
+            elif deal_ticket > 0:
                 dedup_identity = f"deal:{deal_ticket}"
             elif position_id > 0 or trade_id:
                 dedup_identity = f"pos:{int(position_id)}:trade:{trade_id}"
@@ -545,6 +557,7 @@ async def _trade_close_consumer() -> None:
                         deal_ticket=deal_ticket,
                         position_id=position_id,
                         trade_id=trade_id,
+                        close_id=close_id,
                     )
                     continue
             else:
@@ -588,9 +601,15 @@ async def _trade_close_consumer() -> None:
                 await redis.cache_set("system:kill_switch", {"reason": "anti_tilt"}, ttl_sec=1800)
 
             await _cache_risk_state()
+            await msg.ack()
 
         except Exception:
             log.exception("risk.trade_close_consumer.error")
+            # Preserve legacy at-most-once behavior until P0-B adds PEL reclaim/DLQ.
+            try:
+                await msg.ack()
+            except Exception:
+                log.warning("risk.trade_close_consumer.ack_failed")
 
 
 async def _restore_daily_count() -> None:
