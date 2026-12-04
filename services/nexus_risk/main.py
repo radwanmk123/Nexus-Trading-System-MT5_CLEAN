@@ -30,6 +30,7 @@ from shared.events import RiskDecisionEvent, TradeCloseEvent
 from shared.models import CircuitBreaker, RiskState, TradeProposal
 from shared.nexus_trades import is_nexus_comment, partition_positions
 from shared.redis_client import RedisClient
+from shared.stream_retry import StreamRetryPolicy, handle_stream_message_failure
 from shared.kill_switch import clear_kill_switch, kill_switch_reason, read_kill_switch, set_kill_switch
 from shared.sessions import detect_session_now
 from shared import runtime_settings
@@ -301,6 +302,17 @@ async def _risk_stream_consumer() -> None:
     ):
         event = msg.event
         try:
+            corr = str(getattr(event, "correlation_id", "") or "")
+            if corr:
+                dedup_key = f"nexus:risk:verdict:dedup:{corr}"
+                try:
+                    is_new = await redis.r.set(dedup_key, "1", nx=True, ex=3600)
+                except Exception:
+                    is_new = True  # fail-open
+                if not is_new:
+                    log.info("risk.stream_consumer.duplicate_skipped", correlation_id=corr)
+                    await msg.ack()
+                    continue
             # ── Kill switch check ─────────────────────────────────────
             kill_active, _raw_kill = await read_kill_switch(redis)
             if kill_active:
@@ -427,13 +439,16 @@ async def _risk_stream_consumer() -> None:
             await redis.publish_event(RedisStream.RISK_DECISION, decision_event)
             await msg.ack()
 
-        except Exception:
-            log.exception("risk.stream_consumer.error")
-            # Preserve legacy at-most-once behavior until P0-B adds PEL reclaim/DLQ.
-            try:
-                await msg.ack()
-            except Exception:
-                log.warning("risk.stream_consumer.ack_failed")
+        except Exception as exc:
+            log.exception("risk.stream_consumer.error", error=str(exc))
+            outcome = await handle_stream_message_failure(
+                redis, msg=msg, policy=STREAM_RETRY_POLICY, error=exc, service=SERVICE_NAME, logger=log,
+            )
+            if outcome == "disabled":
+                try:
+                    await msg.ack()
+                except Exception:
+                    log.warning("risk.stream_consumer.ack_failed")
 
 
 # ── Trade-close stream consumer — feeds anti-tilt + circuit-breaker ─────────
@@ -442,6 +457,7 @@ _TRADE_CLOSE_CG = "nexus-risk-tradeclose-cg"
 _TRADE_CLOSE_CN = "nexus-risk-tradeclose-1"
 _TRADE_CLOSE_DEDUP_KEY = "nexus:risk:trade_close:dedup:{identity}"
 _TRADE_CLOSE_DEDUP_TTL_SEC = 30 * 24 * 3600  # 30d; trade-close volume is tiny
+STREAM_RETRY_POLICY = StreamRetryPolicy.from_env()
 
 # ── Per-direction loss streak (anti-revenge) ─────────────────────────────────
 # June 9-11 the system kept re-selling GOLD into a rally — 16 consecutive
@@ -608,13 +624,16 @@ async def _trade_close_consumer() -> None:
             await _cache_risk_state()
             await msg.ack()
 
-        except Exception:
-            log.exception("risk.trade_close_consumer.error")
-            # Preserve legacy at-most-once behavior until P0-B adds PEL reclaim/DLQ.
-            try:
-                await msg.ack()
-            except Exception:
-                log.warning("risk.trade_close_consumer.ack_failed")
+        except Exception as exc:
+            log.exception("risk.trade_close_consumer.error", error=str(exc))
+            outcome = await handle_stream_message_failure(
+                redis, msg=msg, policy=STREAM_RETRY_POLICY, error=exc, service=SERVICE_NAME, logger=log,
+            )
+            if outcome == "disabled":
+                try:
+                    await msg.ack()
+                except Exception:
+                    log.warning("risk.trade_close_consumer.ack_failed")
 
 
 async def _restore_daily_count() -> None:

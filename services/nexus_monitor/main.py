@@ -33,6 +33,7 @@ from .performance import PerformanceAnalyzer
 from .telegram_bot import TelegramNotifier
 
 from shared import setup_logger as _setup_logger
+from shared.stream_retry import StreamRetryPolicy, handle_stream_message_failure
 _setup_logger("nexus-monitor")
 log = structlog.get_logger(__name__)
 
@@ -186,6 +187,7 @@ async def _metrics_export_loop() -> None:
 
 _TRADE_CLOSE_DEDUP_KEY = "nexus:monitor:trade_close:dedup:{identity}"
 _TRADE_CLOSE_DEDUP_TTL_SEC = 30 * 24 * 3600
+STREAM_RETRY_POLICY = StreamRetryPolicy.from_env()
 
 
 async def _trade_close_listener() -> None:
@@ -239,13 +241,16 @@ async def _trade_close_listener() -> None:
             metrics.update_trade_metrics(trade_data)
             await telegram.alert_trade_closed(trade_data)
             await msg.ack()
-        except Exception:
-            log.exception("monitor.trade_close_listener.error")
-            # Preserve legacy at-most-once behavior until P0-B adds PEL reclaim/DLQ.
-            try:
-                await msg.ack()
-            except Exception:
-                log.warning("monitor.trade_close_listener.ack_failed")
+        except Exception as exc:
+            log.exception("monitor.trade_close_listener.error", error=str(exc))
+            outcome = await handle_stream_message_failure(
+                redis, msg=msg, policy=STREAM_RETRY_POLICY, error=exc, service=SERVICE_NAME, logger=log,
+            )
+            if outcome == "disabled":
+                try:
+                    await msg.ack()
+                except Exception:
+                    log.warning("monitor.trade_close_listener.ack_failed")
 
 
 # ── Lifespan ──────────────────────────────────────────────────────────────────

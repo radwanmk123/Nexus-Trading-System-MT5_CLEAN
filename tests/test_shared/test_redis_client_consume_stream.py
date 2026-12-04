@@ -55,3 +55,81 @@ def test_consume_stream_manual_ack(fake_redis):
 
     asyncio.run(run())
     assert fake_redis.xack_calls == [("stream:ticks", "g", "1-0")]
+
+
+def test_consume_stream_reclaim_disabled_by_default(fake_redis):
+    client = _make_client(fake_redis)
+    fields = TickEvent(source="t", symbol="XAUUSD", bid=1.0, ask=1.1, last=1.05).to_stream_dict()
+    fake_redis._xreadgroup_responses = [
+        [("stream:ticks", [("1-0", fields)])],
+        asyncio.CancelledError(),
+    ]
+    fake_redis._xautoclaim_responses = [("0-0", [("9-0", fields)])]
+
+    out = []
+
+    async def run():
+        async for msg in client.consume_stream("stream:ticks", "g", "c"):
+            out.append(msg)
+
+    try:
+        asyncio.run(run())
+    except asyncio.CancelledError:
+        pass
+
+    assert fake_redis.xautoclaim_calls == []
+    assert len(fake_redis._xautoclaim_responses) == 1
+    assert [m.msg_id for m in out] == ["1-0"]
+
+
+def test_consume_stream_reclaim_enabled_yields_claimed(fake_redis):
+    client = _make_client(fake_redis)
+    fields = TickEvent(source="t", symbol="XAUUSD", bid=1.0, ask=1.1, last=1.05).to_stream_dict()
+    fake_redis._xautoclaim_responses = [("0-0", [("5-0", fields)])]
+    fake_redis._xreadgroup_responses = [asyncio.CancelledError()]
+
+    out = []
+
+    async def run():
+        async for msg in client.consume_stream(
+            "stream:ticks", "g", "c",
+            count=10, reclaim_min_idle_ms=1000, reclaim_interval_sec=30.0,
+        ):
+            out.append(msg)
+            break
+
+    asyncio.run(run())
+
+    assert [m.msg_id for m in out] == ["5-0"]
+    assert len(fake_redis.xautoclaim_calls) == 1
+    call = fake_redis.xautoclaim_calls[0]
+    assert call == {
+        "stream": "stream:ticks", "group": "g", "consumer": "c",
+        "min_idle_time": 1000, "start_id": "0-0", "count": 10,
+    }
+    assert len(fake_redis._xreadgroup_responses) == 1
+
+
+def test_consume_stream_reclaim_error_falls_back_to_xreadgroup(fake_redis):
+    client = _make_client(fake_redis)
+    fields = TickEvent(source="t", symbol="XAUUSD", bid=1.0, ask=1.1, last=1.05).to_stream_dict()
+    fake_redis._xautoclaim_responses = [RuntimeError("autoclaim unavailable")]
+    fake_redis._xreadgroup_responses = [
+        [("stream:ticks", [("1-0", fields)])],
+        asyncio.CancelledError(),
+    ]
+
+    out = []
+
+    async def run():
+        async for msg in client.consume_stream("stream:ticks", "g", "c", reclaim_min_idle_ms=1000):
+            out.append(msg)
+
+    try:
+        asyncio.run(run())
+    except asyncio.CancelledError:
+        pass
+
+    assert len(fake_redis.xautoclaim_calls) == 1
+    assert [m.msg_id for m in out] == ["1-0"]
+
