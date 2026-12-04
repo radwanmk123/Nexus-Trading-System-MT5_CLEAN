@@ -30,6 +30,7 @@ from shared.events import RiskDecisionEvent, TradeCloseEvent
 from shared.models import CircuitBreaker, RiskState, TradeProposal
 from shared.nexus_trades import is_nexus_comment, partition_positions
 from shared.redis_client import RedisClient
+from shared.kill_switch import clear_kill_switch, kill_switch_reason, read_kill_switch, set_kill_switch
 from shared.sessions import detect_session_now
 from shared import runtime_settings
 
@@ -293,15 +294,16 @@ async def _risk_stream_consumer() -> None:
     """Consume trade proposals from the agent verdict stream and evaluate."""
     await redis.connect()
     log.info("risk.stream_consumer.started")
-    async for event in redis.subscribe_stream(
+    async for msg in redis.consume_stream(
         RedisStream.AGENT_VERDICT,
         CONSUMER_GROUP,
         CONSUMER_NAME,
     ):
+        event = msg.event
         try:
             # ── Kill switch check ─────────────────────────────────────
-            kill_switch = await redis.cache_get("system:kill_switch")
-            if kill_switch:
+            kill_active, _raw_kill = await read_kill_switch(redis)
+            if kill_active:
                 log.warning(
                     "risk.kill_switch_active",
                     symbol=getattr(event, "symbol", ""),
@@ -317,6 +319,7 @@ async def _risk_stream_consumer() -> None:
                     data={},
                 )
                 await redis.publish_event(RedisStream.RISK_DECISION, reject_event)
+                await msg.ack()
                 continue
 
             event_data = event.data if isinstance(event.data, dict) else {}
@@ -600,7 +603,7 @@ async def _trade_close_consumer() -> None:
                     "risk.trade_close.kill_switch_activated",
                     consecutive_losses=anti_tilt.get_state_dict().get("consecutive_losses", 0),
                 )
-                await redis.cache_set("system:kill_switch", {"reason": "anti_tilt"}, ttl_sec=1800)
+                await set_kill_switch(redis, reason="anti_tilt", ttl_sec=1800, source="anti_tilt")
 
             await _cache_risk_state()
             await msg.ack()
@@ -839,16 +842,12 @@ async def _evaluate_proposal(
 
     # ── Kill switch — global emergency halt (read-only, precheck-safe) ──
     try:
-        kill_switch = await redis.cache_get("system:kill_switch")
+        kill_active, _raw_kill = await read_kill_switch(redis)
     except Exception:
         log.warning("risk.kill_switch_read_failed", exc_info=True)
-        kill_switch = None
-    if kill_switch:
-        reason = (
-            kill_switch.get("reason", "active")
-            if isinstance(kill_switch, dict)
-            else "active"
-        )
+        kill_active, _raw_kill = False, None
+    if kill_active:
+        reason = kill_switch_reason(_raw_kill)
         return {
             "decision": RiskDecision.REJECT,
             "approved_size": 0.0,
@@ -1390,7 +1389,7 @@ async def reset_day(_: None = Depends(_verify_internal_request)):
     except Exception:
         pass
     try:
-        await redis.cache_delete("system:kill_switch")
+        await clear_kill_switch(redis)
     except Exception:
         pass
     # Clear circuit-breaker results + persist zeroed count

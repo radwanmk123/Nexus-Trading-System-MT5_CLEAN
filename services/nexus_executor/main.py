@@ -37,6 +37,7 @@ from shared.nexus_trades import (
     strategy_from_comment,
 )
 from shared.redis_client import RedisClient
+from shared.kill_switch import read_kill_switch
 
 from .broker_adapter import (
     AccountInfo,
@@ -76,6 +77,12 @@ TRADE_CLOSE_OUTBOX_DIR = Path(
 )
 TRADE_CLOSE_OUTBOX_DRAIN_SEC = float(os.getenv("NEXUS_EXECUTOR_OUTBOX_DRAIN_SEC", "15"))
 TRADE_CLOSE_OUTBOX_MAX_ATTEMPTS = int(os.getenv("NEXUS_EXECUTOR_OUTBOX_MAX_ATTEMPTS", "50"))
+TRADE_CLOSE_OUTBOX_QUARANTINE_DIR = Path(
+    os.getenv(
+        "NEXUS_EXECUTOR_OUTBOX_QUARANTINE_DIR",
+        str(TRADE_CLOSE_OUTBOX_DIR.parent / "trade_close_quarantine"),
+    )
+)
 _RECENT_TRADE_CLOSE_EMITS: dict[str, float] = {}
 _RECENT_TRADE_CLOSE_EMIT_TTL_SEC = int(os.getenv("NEXUS_TRADE_CLOSE_EMIT_TTL_SEC", "3600"))
 _TRADE_CLOSE_OUTBOX_LOCK = asyncio.Lock()
@@ -175,6 +182,18 @@ async def _enqueue_trade_close_outbox(event: TradeCloseEvent, close_id: str, err
     async with _TRADE_CLOSE_OUTBOX_LOCK:
         if path.exists():
             return path
+        # Prevent infinite re-enqueue loops for closes already quarantined.
+        try:
+            if TRADE_CLOSE_OUTBOX_QUARANTINE_DIR.exists() and any(TRADE_CLOSE_OUTBOX_QUARANTINE_DIR.glob(f"{path.stem}.*.json")):
+                log.error(
+                    "executor.trade_close.outbox_reenqueue_blocked_quarantined",
+                    close_id=close_id,
+                    trade_id=getattr(event, "trade_id", ""),
+                    symbol=getattr(event, "symbol", ""),
+                )
+                return path
+        except Exception:
+            pass
         def _write() -> None:
             with tmp.open("w", encoding="utf-8") as f:
                 f.write(data)
@@ -264,8 +283,31 @@ async def _publish_trade_close_event(
         }
 
 
+async def _quarantine_trade_close_outbox(path: Path, envelope: dict[str, Any], reason: str) -> Path:
+    TRADE_CLOSE_OUTBOX_QUARANTINE_DIR.mkdir(parents=True, exist_ok=True)
+    envelope = dict(envelope)
+    envelope["quarantined_at"] = datetime.now(timezone.utc).isoformat()
+    envelope["quarantine_reason"] = str(reason)[:500]
+    data = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
+    safe_reason = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(reason)[:40])
+    dest = TRADE_CLOSE_OUTBOX_QUARANTINE_DIR / f"{path.stem}.{int(time.time())}.{safe_reason}.json"
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+
+    def _move() -> Path:
+        with tmp.open("w", encoding="utf-8") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        os.replace(path, dest)
+        return dest
+
+    async with _TRADE_CLOSE_OUTBOX_LOCK:
+        return await asyncio.to_thread(_move)
+
+
 async def _drain_trade_close_outbox_once(limit: int = 20) -> dict[str, int]:
-    stats = {"scanned": 0, "published": 0, "pending": 0, "failed": 0}
+    stats = {"scanned": 0, "published": 0, "pending": 0, "failed": 0, "quarantined": 0}
     if not TRADE_CLOSE_OUTBOX_DIR.exists():
         return stats
     files = sorted(TRADE_CLOSE_OUTBOX_DIR.glob("*.json"))[:limit]
@@ -276,6 +318,23 @@ async def _drain_trade_close_outbox_once(limit: int = 20) -> dict[str, int]:
             event_payload = envelope.get("event") if isinstance(envelope, dict) else None
             if not isinstance(event_payload, dict):
                 stats["failed"] += 1
+                if isinstance(envelope, dict):
+                    try:
+                        dest = await _quarantine_trade_close_outbox(path, envelope, "malformed_envelope")
+                        stats["quarantined"] += 1
+                        log.error("executor.trade_close.outbox_quarantined", path=str(path), dest=str(dest), reason="malformed_envelope")
+                    except Exception:
+                        pass
+                continue
+            attempts = int(envelope.get("attempts", 0) or 0) if isinstance(envelope, dict) else 0
+            if attempts >= TRADE_CLOSE_OUTBOX_MAX_ATTEMPTS:
+                stats["failed"] += 1
+                try:
+                    dest = await _quarantine_trade_close_outbox(path, envelope, f"max_attempts:{attempts}")
+                    stats["quarantined"] += 1
+                    log.error("executor.trade_close.outbox_quarantined", path=str(path), dest=str(dest), attempts=attempts)
+                except Exception:
+                    pass
                 continue
             event_payload.setdefault("event_type", "trade_close")
             event = TradeCloseEvent.model_validate(event_payload)
@@ -300,25 +359,36 @@ async def _drain_trade_close_outbox_once(limit: int = 20) -> dict[str, int]:
             try:
                 envelope = json.loads(await asyncio.to_thread(path.read_text, encoding="utf-8"))
                 if isinstance(envelope, dict):
-                    envelope["attempts"] = int(envelope.get("attempts", 0) or 0) + 1
+                    attempts = int(envelope.get("attempts", 0) or 0) + 1
+                    envelope["attempts"] = attempts
                     envelope["last_error"] = str(exc)[:1000]
                     envelope["last_attempt_at"] = datetime.now(timezone.utc).isoformat()
+                    if attempts >= TRADE_CLOSE_OUTBOX_MAX_ATTEMPTS:
+                        try:
+                            dest = await _quarantine_trade_close_outbox(path, envelope, f"max_attempts:{attempts}")
+                            stats["quarantined"] += 1
+                            log.error(
+                                "executor.trade_close.outbox_quarantined",
+                                path=str(path), dest=str(dest), attempts=attempts, error=str(exc)[:300],
+                            )
+                            continue
+                        except Exception:
+                            pass
                     tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
                     data = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
+
                     def _rewrite() -> None:
                         with tmp.open("w", encoding="utf-8") as f:
                             f.write(data)
                             f.flush()
                             os.fsync(f.fileno())
                         os.replace(tmp, path)
+
                     await asyncio.to_thread(_rewrite)
             except Exception:
                 pass
-            log.warning("executor.trade_close.outbox_drain_failed", path=str(path), error=str(exc))
-    try:
-        stats["pending"] = len(list(TRADE_CLOSE_OUTBOX_DIR.glob("*.json")))
-    except Exception:
-        pass
+            log.warning("executor.trade_close.outbox_publish_retry_failed", path=str(path), error=str(exc))
+    stats["pending"] = len(list(TRADE_CLOSE_OUTBOX_DIR.glob("*.json"))) if TRADE_CLOSE_OUTBOX_DIR.exists() else 0
     return stats
 
 
@@ -908,7 +978,7 @@ async def _execution_stream_consumer() -> None:
                 continue
 
             # ── Kill switch / auto-trade gate ──────────────────────────
-            kill_switch = await redis.cache_get("system:kill_switch")
+            kill_switch, _raw_kill = await read_kill_switch(redis)
             if kill_switch:
                 log.warning(
                     "executor.kill_switch_active",
@@ -1275,7 +1345,8 @@ async def _position_monitor() -> None:
 
                     if new_sl is not None:
                         allowed, reason = _paper_demo_order_allowed()
-                        if not allowed or await redis.cache_get("system:kill_switch"):
+                        ks_active, _raw_kill = await read_kill_switch(redis)
+                        if not allowed or ks_active:
                             log.warning("executor.trailing_sl.blocked", pid=pid, reason=reason)
                             continue
                         result = await broker.modify_order(pid, sl=new_sl)
@@ -1314,7 +1385,7 @@ async def _lifecycle_action_executor() -> None:
     while True:
         try:
             # Only run if kill switch is off and PAPER/demo interlock allows it.
-            kill_switch = await redis.cache_get("system:kill_switch")
+            kill_switch, _raw_kill = await read_kill_switch(redis)
             allowed, reason = _paper_demo_order_allowed()
             if kill_switch or not allowed:
                 log.warning("executor.lifecycle.blocked", reason=reason)
@@ -1477,7 +1548,7 @@ async def health():
     except Exception:
         auto_trade = False
     try:
-        kill_switch = bool(await redis.cache_get("system:kill_switch"))
+        kill_switch, _raw_kill = await read_kill_switch(redis)
     except Exception:
         kill_switch = False
     return {
@@ -1538,7 +1609,8 @@ async def send_order(req: SendOrderRequest, _: None = Depends(_verify_internal_r
                 )
         except Exception:
             pass
-        if await redis.cache_get("system:kill_switch"):
+        ks_active, _raw_kill = await read_kill_switch(redis)
+        if ks_active:
             log.warning("executor.rest.kill_switch_blocked", symbol=req.symbol, side=req.side)
             return OrderResponseModel(
                 symbol=req.symbol,
@@ -1728,7 +1800,7 @@ async def close_position(position_id: str, size: float | None = None, _: None = 
         if not allowed:
             log.warning("executor.rest.close_blocked", position_id=position_id, reason=reason)
             raise HTTPException(status_code=403, detail=reason)
-        kill_switch = await redis.cache_get("system:kill_switch")
+        kill_switch, _raw_kill = await read_kill_switch(redis)
         if kill_switch:
             # Emergency halt blocks risk-increasing actions, but closing a
             # Nexus-owned position is risk-reducing and must remain possible.
@@ -1824,8 +1896,11 @@ async def close_position(position_id: str, size: float | None = None, _: None = 
             publish_result = await _publish_trade_close_event(
                 close_event, source_path="rest_close_position"
             )
-            # Suppress monitor duplicate for the same close/position.
-            _remember_trade_close_emit(publish_result.get("close_id", ""))
+            # Suppress monitor duplicate only after a real publish. On pending
+            # outbox, keeping the id "unseen" lets drain retry instead of
+            # treating the file as an already-emitted duplicate and deleting it.
+            if publish_result.get("published") and not publish_result.get("pending"):
+                _remember_trade_close_emit(publish_result.get("close_id", ""))
             tracked_key = str(raw.get("ticket", position_id))
             _tracked_positions.pop(tracked_key, None)
             _tracked_positions.pop(str(position_id), None)
@@ -1863,7 +1938,7 @@ async def modify_position(position_id: str, req: ModifyPositionRequest, _: None 
         if not allowed:
             log.warning("executor.rest.modify_blocked", position_id=position_id, reason=reason)
             raise HTTPException(status_code=403, detail=reason)
-        kill_switch = await redis.cache_get("system:kill_switch")
+        kill_switch, _raw_kill = await read_kill_switch(redis)
         if kill_switch:
             if not await _is_risk_reducing_modify(position_id, req):
                 log.warning("executor.rest.modify_blocked_kill_switch_non_risk_reducing", position_id=position_id)

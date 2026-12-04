@@ -99,8 +99,11 @@ class FakeRedis:
             return next_item
         return ("0-0", [])
 
-    async def set(self, key: str, value: str, ex: int | None = None) -> None:
+    async def set(self, key: str, value: str, ex: int | None = None, nx: bool = False) -> bool | None:
+        if nx and key in self._cache:
+            return None
         self._cache[key] = value
+        return True
 
     async def get(self, key: str) -> str | None:
         return self._cache.get(key)
