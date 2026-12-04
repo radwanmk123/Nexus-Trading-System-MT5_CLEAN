@@ -527,6 +527,7 @@ async def _trade_close_consumer() -> None:
                     side=side,
                     pnl_usd=pnl_usd,
                 )
+                await msg.ack()
                 continue
 
             # 0a. Idempotency guard: trade_close may be republished/redelivered.
@@ -559,6 +560,7 @@ async def _trade_close_consumer() -> None:
                         trade_id=trade_id,
                         close_id=close_id,
                     )
+                    await msg.ack()
                     continue
             else:
                 log.warning(
