@@ -36,6 +36,10 @@ class WalkForwardConfig:
     model_dir: str = "./models_store"
     mlflow_experiment: str = "nexus_ml_walk_forward"
     seq_len: int = 20
+    # T-schedule: عدد الشموع المحجوبة بين train وval = أفق التسمية بالشموع.
+    # 1 = future1 (shared/label_contract.LABEL_HORIZONS_BARS["live_history"]).
+    # لمخطط triple-barrier مرّر أفق التسمية الفعلي (5/15/60).
+    embargo_bars: int = 1
 
 
 @dataclass
@@ -56,6 +60,7 @@ class WalkForwardTrainer:
         self.model_dir = Path(self.cfg.model_dir)
         self.model_dir.mkdir(parents=True, exist_ok=True)
         self._fold_results: list[FoldResult] = []
+        self.fold_metadata: dict[str, object] = {}
 
     # ── Public entry point ────────────────────────────────────────────────
 
@@ -123,6 +128,9 @@ class WalkForwardTrainer:
 
             run_ctx = self._mlflow_run(fold_idx) if mlflow_available else _NullContext()
             with run_ctx:
+                # T-schedule: النماذج تُدرَّب على train فقط، وval للقياس
+                # (سابقاً: xgboost/rf كلاهما يُدرَّب على كل البيانات فتصبح
+                #  مقاييس val داخل-العينة وتصاممية مع طيّة التحقق).
                 fold_result.metrics["xgboost"] = self._train_xgboost(
                     X_train, y_train, feature_names,
                 )
@@ -136,19 +144,10 @@ class WalkForwardTrainer:
                     X_train, feature_names,
                 )
 
-                if sequences is not None:
-                    seq_train = sequences[train_mask]
-                    fold_result.metrics["lstm"] = self._train_lstm(
-                        seq_train, y_train,
-                    )
-
-                # طية التحقق كانت تُحسب ثم تُهمل — قيّم النموذج على X_val فعلاً.
-                try:
-                    preds = [int(p[0]) for p in self._xgb.predict_batch(X_val)]
-                    acc = float(np.mean(np.asarray(preds) == np.asarray(y_val)))
-                    fold_result.metrics["xgboost_val"] = {"accuracy": round(acc, 4)}
-                except Exception:
-                    logger.warning("Fold %d val evaluation failed", fold_idx, exc_info=True)
+                # LSTM: (_train_lstm) يُمرَّر له train فقط.
+                fold_result.metrics["xgboost_val"] = self._evaluate_on_val(
+                    X_val, y_val, sequences, val_mask,
+                )
 
                 if mlflow_available:
                     self._log_fold_metrics(fold_idx, fold_result.metrics)
@@ -191,9 +190,24 @@ class WalkForwardTrainer:
 
     def _train_lstm(
         self, sequences: np.ndarray, y: np.ndarray,
+        val_sequences: np.ndarray | None = None,
+        val_y: np.ndarray | None = None,
     ) -> dict[str, float]:
+        """يدرّب LSTM على طيّة train فقط.
+
+        T-schedule: ``val_split=0`` يمنع النموذج من اقتطاع ذيل الطيّة كتحقق
+        داخلي — التحقق يأتي من طيّة val الحقيقية المفصولة بفجوة، لا من صفوف
+        ملاصقة لصفوف التدريب. عند غياب val حقيقي نستخدم 0.15 كما كان.
+        """
         model = LSTMSequenceModel({"seq_len": self.cfg.seq_len})
-        metrics = model.train(sequences, y)
+        val_split = 0.0 if (val_sequences is not None and len(val_sequences)) else 0.15
+        metrics = model.train(sequences, y, val_split=val_split)
+        if val_sequences is not None and val_y is not None and len(val_sequences):
+            try:
+                metrics = dict(metrics)
+                metrics.update(model.evaluate(val_sequences, val_y))
+            except Exception:  # لا نُسقط الطيّة بسبب مقياس
+                logger.warning("LSTM val evaluation failed", exc_info=True)
         self._lstm = model
         return metrics
 
@@ -213,31 +227,89 @@ class WalkForwardTrainer:
         self._rf = model
         return metrics
 
+    def _evaluate_on_val(
+        self,
+        X_val: np.ndarray,
+        y_val: np.ndarray,
+        sequences: np.ndarray | None = None,
+        val_mask: np.ndarray | None = None,
+    ) -> dict[str, dict[str, float]]:
+        """مقاييس التحقق الحقيقية لكل نموذج (كانت accuracy فقط لـxgboost)."""
+        from sklearn.metrics import accuracy_score, f1_score, log_loss
+
+        out: dict[str, dict[str, float]] = {}
+        y_true = np.asarray(y_val)
+
+        # واجهة النماذج هنا هي predict/predict_batch (تُعيد (direction, confidence))
+        # لا predict_proba؛ لذلك نستخرج الاتجاه والثقة من الواجهة المتاحة.
+        for name, attr in (("xgboost", "_xgb"), ("rf_importance", "_rf")):
+            model = getattr(self, attr, None)
+            if model is None:
+                continue
+            try:
+                if hasattr(model, "predict_batch"):
+                    pairs = model.predict_batch(X_val)
+                else:
+                    pairs = [model.predict(row) for row in X_val]
+                pred = np.asarray([int(p[0]) for p in pairs])
+                conf = np.asarray([float(p[1]) for p in pairs])
+                # الاحتمال المُقدَّر للفئة 1 من (الاتجاه، الثقة)
+                proba1 = np.where(pred == 1, conf, 1.0 - conf)
+                metrics = {
+                    "accuracy": round(float(accuracy_score(y_true, pred)), 4),
+                    "f1": round(float(f1_score(y_true, pred, zero_division=0)), 4),
+                    "n_val": int(len(y_true)),
+                }
+                try:
+                    metrics["log_loss"] = round(
+                        float(log_loss(y_true, np.clip(proba1, 1e-6, 1 - 1e-6), labels=[0, 1])), 4
+                    )
+                except Exception:
+                    pass
+                out[name] = metrics
+            except Exception:
+                logger.warning("val evaluation failed for %s", name, exc_info=True)
+
+        lstm = getattr(self, "_lstm", None)
+        if lstm is not None and sequences is not None and val_mask is not None:
+            try:
+                seq_val = sequences[val_mask]
+                if len(seq_val):
+                    out["lstm"] = {k: round(float(v), 4)
+                                   for k, v in lstm.evaluate(seq_val, y_true).items()}
+            except Exception:
+                logger.warning("val evaluation failed for lstm", exc_info=True)
+
+        return out
+
     # ── Walk-forward fold generation ──────────────────────────────────────
 
     def _generate_folds(
         self, timestamps: np.ndarray,
     ) -> list[tuple[np.ndarray, np.ndarray]]:
-        ts = np.array(timestamps, dtype="datetime64[M]")
-        unique_months = np.unique(ts)
+        """T-schedule (إصلاح TR-02/TR-03): شرائح زمنية دقيقة + فجوة تسمية.
 
-        folds: list[tuple[np.ndarray, np.ndarray]] = []
-        train_len = self.cfg.train_months
-        val_len = self.cfg.val_months
-        step = self.cfg.step_months
+        التنفيذ السابق كان يقرّب الزمن إلى ``datetime64[M]`` ويماثل قيم الشهر،
+        ما ألغى الفجوة بين train وval (تسريب تسمية) وجعل الانزلاق لا يحدث إلا
+        كل 12 شهراً بيانات. التفاصيل والعقد في ``fold_schedule.py``.
+        """
+        from .fold_schedule import build_walk_forward_folds, folds_summary
 
-        i = 0
-        while i + train_len + val_len <= len(unique_months):
-            train_months_range = unique_months[i : i + train_len]
-            val_months_range = unique_months[i + train_len : i + train_len + val_len]
-
-            train_mask = np.isin(ts, train_months_range)
-            val_mask = np.isin(ts, val_months_range)
-
-            folds.append((train_mask, val_mask))
-            i += step
-
-        logger.info("Generated %d walk-forward folds", len(folds))
+        folds = build_walk_forward_folds(
+            timestamps,
+            train_months=self.cfg.train_months,
+            val_months=self.cfg.val_months,
+            step_months=self.cfg.step_months,
+            embargo_bars=self.cfg.embargo_bars,
+        )
+        # الفجوة وتكرار صفوف التحقق تُسجَّلان مع كل تشغيل (دليل لا ادّعاء).
+        self.fold_metadata = folds_summary(timestamps, folds)
+        logger.info(
+            "Generated %d walk-forward folds (gap=%.2f bars, val reuse=%s)",
+            len(folds),
+            self.fold_metadata.get("gap_bars") or 0.0,
+            self.fold_metadata.get("val_rows_reused"),
+        )
         return folds
 
     @staticmethod

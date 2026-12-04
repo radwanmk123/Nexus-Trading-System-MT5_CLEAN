@@ -121,7 +121,10 @@ class LSTMSequenceModel:
         assert X.ndim == 3, "X must be (N, seq_len, n_features)"
         self._input_size = X.shape[2]
 
-        split = int(len(X) * (1 - val_split))
+        # T-schedule: val_split=0 يعني «لا تحقق داخلي» — الطيّة الخارجية
+        # (المفصولة بفجوة) هي التي تُقيّم عبر evaluate(). لا نقتطع ذيل train.
+        use_internal_val = val_split > 0 and int(len(X) * (1 - val_split)) < len(X)
+        split = int(len(X) * (1 - val_split)) if use_internal_val else len(X)
         X_train, X_val = X[:split], X[split:]
         y_train, y_val = y[:split], y[split:]
 
@@ -142,7 +145,8 @@ class LSTMSequenceModel:
             torch.tensor(y_val, dtype=torch.float32),
         )
         train_dl = DataLoader(train_ds, batch_size=self.hp["batch_size"], shuffle=True)
-        val_dl = DataLoader(val_ds, batch_size=self.hp["batch_size"])
+        val_dl = (DataLoader(val_ds, batch_size=self.hp["batch_size"])
+                  if use_internal_val else None)
 
         self._net = _LSTMAttentionNet(
             input_size=self._input_size,
@@ -182,9 +186,12 @@ class LSTMSequenceModel:
                 train_loss += loss.item() * len(xb)
             train_loss /= len(train_ds)
 
-            # --- validate ---
-            val_loss, val_acc = self._evaluate(val_dl, criterion)
-            scheduler.step(val_loss)
+            # --- validate (فقط إن وُجد تحقق داخلي) ---
+            if val_dl is not None:
+                val_loss, val_acc = self._evaluate(val_dl, criterion)
+                scheduler.step(val_loss)
+            else:
+                val_loss, val_acc = train_loss, float("nan")
 
             if (epoch + 1) % 10 == 0:
                 logger.info(
@@ -192,7 +199,11 @@ class LSTMSequenceModel:
                     epoch + 1, self.hp["epochs"], train_loss, val_loss, val_acc,
                 )
 
-            if val_loss < best_val_loss:
+            if val_dl is None:
+                # لا تحقق داخلي: نُبقي آخر حالة (لا early stopping صناعي)
+                best_state = {k: v.cpu().clone() for k, v in self._net.state_dict().items()}
+                best_val_loss = val_loss
+            elif val_loss < best_val_loss:
                 best_val_loss = val_loss
                 patience_counter = 0
                 best_state = {k: v.cpu().clone() for k, v in self._net.state_dict().items()}
@@ -207,11 +218,17 @@ class LSTMSequenceModel:
         self._net.to(DEVICE)
         self._is_fitted = True
 
-        final_loss, final_acc = self._evaluate(val_dl, criterion)
+        if val_dl is not None:
+            final_loss, final_acc = self._evaluate(val_dl, criterion)
+        else:
+            # لا نُبلّغ أصفاراً مضلّلة: المقاييس الخارجية تأتي من evaluate()
+            final_loss, final_acc = float("nan"), float("nan")
         self._train_metrics = {
+            "train_loss": round(float(train_loss), 6),
             "val_loss": final_loss,
             "val_accuracy": final_acc,
             "best_val_loss": best_val_loss,
+            "internal_val": bool(val_dl is not None),
         }
         logger.info("LSTM training done: %s", self._train_metrics)
         return self._train_metrics
@@ -234,6 +251,29 @@ class LSTMSequenceModel:
                 correct += ((preds >= 0.5).float() == yb).sum().item()
                 total += len(yb)
         return total_loss / max(total, 1), correct / max(total, 1)
+
+    def evaluate(self, X: np.ndarray, y: np.ndarray) -> dict[str, float]:
+        """مقاييس على مجموعة تحقق خارجية (طيّة val) — لا تُدرَّب عليها.
+
+        T-schedule (إصلاح TR-07): سابقاً كان ``train()`` يقتطع 15% من ذيل نفس
+        النوافذ المُعطاة ويسمّيها "val" فتصبح نوافذها متشابكة مع نوافذ التدريب.
+        هذه الدالة تسمح للطيّة أن تُدرِّب على train وتقيس على val مفصولة بفجوة.
+        """
+        if not self._is_fitted or self._net is None:
+            raise RuntimeError("Model not fitted — call train() first")
+        assert X.ndim == 3, "X must be (N, seq_len, n_features)"
+        if len(X) == 0:
+            return {"val_loss": 0.0, "val_accuracy": 0.0, "n_val": 0}
+
+        Xs = self._scale(np.asarray(X, dtype=np.float32))
+        ys = np.asarray(y, dtype=np.float32)
+        ds = TensorDataset(
+            torch.tensor(Xs, dtype=torch.float32),
+            torch.tensor(ys, dtype=torch.float32),
+        )
+        dl = DataLoader(ds, batch_size=self.hp["batch_size"])
+        loss, acc = self._evaluate(dl, nn.BCELoss())
+        return {"val_loss": float(loss), "val_accuracy": float(acc), "n_val": int(len(X))}
 
     # ── Prediction ────────────────────────────────────────────────────────
 

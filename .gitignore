@@ -74,3 +74,12 @@ desktop.ini
 
 # Redis dump
 dump.rdb
+
+# ── نسخ احتياطية محلية (مراجعة 2026-12-04) ────────────────────
+*.backup
+*.backup-*
+*.bak
+*.orig
+dashboard_backup_*/
+_diag_tmp/
+docs/ui_audit/baseline/

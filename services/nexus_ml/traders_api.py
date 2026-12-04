@@ -2039,7 +2039,15 @@ def _train_aux_model_sync(
             raise ValueError(f"Need more than {seq_len} rows for LSTM, got {len(X_use)}")
         windows = np.lib.stride_tricks.sliding_window_view(X_use, seq_len, axis=0)
         seq = np.ascontiguousarray(windows.transpose(0, 2, 1), dtype=np.float32)
+        # تحقّق صريح (2026-12-04، مراجعة التدريب): sliding_window_view يُنتج
+        # N-seq_len+1 نافذة، وy[seq_len-1:] بطول N-seq_len+1 أيضاً ⇒ التطابق
+        # 1:1 صحيح، والنافذة i تنتهي عند الصف i+seq_len-1 فتصادف تسميتها
+        # y[seq_len-1+i]. أُبقي الشرط هنا فقط لمنع أي انحدار مستقبلي صامت.
         y_seq = y_use[seq_len - 1:]
+        if len(y_seq) != len(seq):
+            raise ValueError(
+                f"LSTM window/label length mismatch: windows={len(seq)} labels={len(y_seq)}"
+            )
         model = LSTMSequenceModel({"seq_len": seq_len, "epochs": 8, "patience": 3})
         metrics = model.train(seq, y_seq, val_split=0.15)
         path = Path(MODEL_DIR) / symbol.upper() / "lstm_sequence.pt"
