@@ -298,10 +298,15 @@ class RiskManagerAgent(BaseAgent):
             if self.redis_client:
                 ks = await self.redis_client.cache_get("system:kill_switch")
                 if ks:
+                    reason = (
+                        ks.get("reason", "unknown")
+                        if isinstance(ks, dict)
+                        else "unknown"
+                    )
                     breakers.append({
                         "name": "kill_switch",
                         "triggered": True,
-                        "reason": f"System kill switch active: {ks.get('reason', 'unknown')}",
+                        "reason": f"System kill switch active: {reason}",
                         "value": ks,
                     })
         except Exception:

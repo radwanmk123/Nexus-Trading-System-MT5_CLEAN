@@ -53,6 +53,11 @@ class FakeRedis:
         self._streams: dict[str, list[dict[str, str]]] = {}
         self._groups: dict[str, set[str]] = {}
         self._lists: dict[str, list[str]] = {}
+        # Stream test helpers (backward-compatible defaults)
+        self._xreadgroup_responses: list[Any] = []
+        self.xack_calls: list[tuple[str, str, str]] = []
+        self.xautoclaim_calls: list[dict[str, Any]] = []
+        self._xautoclaim_responses: list[Any] = []
 
     async def ping(self) -> bool:
         return True
@@ -65,10 +70,34 @@ class FakeRedis:
         self._groups.setdefault(stream, set()).add(group)
 
     async def xreadgroup(self, *, groupname: str, consumername: str, streams: dict, count: int = 10, block: int = 0):
+        if self._xreadgroup_responses:
+            next_item = self._xreadgroup_responses.pop(0)
+            if isinstance(next_item, Exception):
+                raise next_item
+            if callable(next_item):
+                return next_item(groupname=groupname, consumername=consumername, streams=streams, count=count, block=block)
+            return next_item
         return []
 
     async def xack(self, stream: str, group: str, msg_id: str) -> int:
+        self.xack_calls.append((stream, group, msg_id))
         return 1
+
+    async def xautoclaim(self, stream: str, group: str, consumer: str, min_idle_time: int = 0, start_id: str = "0-0", count: int = 100):
+        self.xautoclaim_calls.append({
+            "stream": stream,
+            "group": group,
+            "consumer": consumer,
+            "min_idle_time": min_idle_time,
+            "start_id": start_id,
+            "count": count,
+        })
+        if self._xautoclaim_responses:
+            next_item = self._xautoclaim_responses.pop(0)
+            if isinstance(next_item, Exception):
+                raise next_item
+            return next_item
+        return ("0-0", [])
 
     async def set(self, key: str, value: str, ex: int | None = None) -> None:
         self._cache[key] = value
