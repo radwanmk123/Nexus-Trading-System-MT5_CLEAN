@@ -55,3 +55,10 @@ def test_kill_switch_dict_reason_preserved():
     assert len(ks) == 1
     assert ks[0]["triggered"] is True
     assert "anti_tilt" in ks[0]["reason"]
+
+
+def test_kill_switch_dict_active_false_does_not_trigger():
+    agent = RiskManagerAgent(redis_client=_FakeRedis({"active": False, "reason": "reset"}))
+    breakers = _patched_breakers(agent, _state())
+    ks = [b for b in breakers if b["name"] == "kill_switch"]
+    assert ks == []

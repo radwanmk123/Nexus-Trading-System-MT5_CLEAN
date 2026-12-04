@@ -72,7 +72,7 @@ class FakeRedis:
     async def xreadgroup(self, *, groupname: str, consumername: str, streams: dict, count: int = 10, block: int = 0):
         if self._xreadgroup_responses:
             next_item = self._xreadgroup_responses.pop(0)
-            if isinstance(next_item, Exception):
+            if isinstance(next_item, BaseException):
                 raise next_item
             if callable(next_item):
                 return next_item(groupname=groupname, consumername=consumername, streams=streams, count=count, block=block)
@@ -94,7 +94,7 @@ class FakeRedis:
         })
         if self._xautoclaim_responses:
             next_item = self._xautoclaim_responses.pop(0)
-            if isinstance(next_item, Exception):
+            if isinstance(next_item, BaseException):
                 raise next_item
             return next_item
         return ("0-0", [])

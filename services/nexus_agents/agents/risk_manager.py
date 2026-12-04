@@ -28,6 +28,7 @@ import yaml
 
 from shared.constants import DEFAULT_RISK_PARAMS
 from shared.redis_client import RedisClient
+from shared.kill_switch import kill_switch_reason, read_kill_switch
 
 from ..state import AgentState
 from ..tools.risk_tools import (
@@ -295,18 +296,14 @@ class RiskManagerAgent(BaseAgent):
         # used to bypass this entirely because they never went through
         # nexus_risk's _evaluate_proposal().
         try:
-            if self.redis_client:
-                ks = await self.redis_client.cache_get("system:kill_switch")
-                if ks:
-                    reason = (
-                        ks.get("reason", "unknown")
-                        if isinstance(ks, dict)
-                        else "unknown"
-                    )
+            redis_client = self.redis
+            if redis_client:
+                ks_active, ks = await read_kill_switch(redis_client)
+                if ks_active:
                     breakers.append({
                         "name": "kill_switch",
                         "triggered": True,
-                        "reason": f"System kill switch active: {reason}",
+                        "reason": f"System kill switch active: {kill_switch_reason(ks, default='unknown')}",
                         "value": ks,
                     })
         except Exception:
@@ -316,8 +313,9 @@ class RiskManagerAgent(BaseAgent):
         # Mirrors _check_circuit_breaker() in nexus_risk/main.py.
         # If WR < 20% on 8+ recent results, pause all trading.
         try:
-            if self.redis_client:
-                raw = await self.redis_client.r.lrange("nexus:risk:recent_results", 0, 9)
+            redis_client = self.redis
+            if redis_client:
+                raw = await redis_client.r.lrange("nexus:risk:recent_results", 0, 9)
                 if raw and len(raw) >= 8:
                     results = [float(x) for x in raw]
                     wins = sum(1 for r in results if r > 0)

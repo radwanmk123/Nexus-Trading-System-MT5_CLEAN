@@ -15,6 +15,7 @@ from shared.constants import REDIS_KEY_PREFIX, ServiceName, TradingMode
 from shared.models import SystemHealth
 from shared.redis_client import RedisClient
 from shared.service_urls import data_service_url as _dsvc
+from shared.kill_switch import clear_kill_switch, is_kill_switch_active, read_kill_switch, set_kill_switch
 
 from ..deps import get_config, get_redis
 from ..middleware.auth import verify_pin
@@ -75,7 +76,7 @@ async def kill_switch(
 ) -> dict[str, str]:
     """EMERGENCY STOP — close all positions, halt all agents."""
     verify_pin(body.pin)
-    await redis.cache_set("system:kill_switch", True, ttl_sec=86400)
+    await set_kill_switch(redis, reason=body.reason, ttl_sec=86400, source="manual_api")
     await redis.cache_set("system:auto_trade", False, ttl_sec=86400)
     # system:commands had no consumers; enforcement is via Redis state keys.
     await logger.awarning("KILL_SWITCH activated", reason=body.reason)
@@ -89,7 +90,7 @@ async def reset_kill_switch(
 ) -> dict[str, str]:
     """Clear kill-switch state after operator confirmation."""
     verify_pin(body.pin)
-    await redis.cache_delete("system:kill_switch")
+    await clear_kill_switch(redis)
     await logger.awarning("KILL_SWITCH reset", reason=body.reason)
     return {"status": "kill_switch_reset", "reason": body.reason}
 
@@ -124,8 +125,7 @@ async def get_mode(
     auto_trade = await redis.cache_get("system:auto_trade")
     kill_switch = False
     try:
-        raw_kill = await redis.cache_get("system:kill_switch")
-        kill_switch = bool(raw_kill) if not isinstance(raw_kill, dict) else bool(raw_kill.get("active", True))
+        kill_switch, _raw_kill = await read_kill_switch(redis)
     except Exception:
         kill_switch = False
 
@@ -194,8 +194,7 @@ async def switch_mode(
     auto_trade = await redis.cache_get("system:auto_trade")
     kill_switch = False
     try:
-        raw_kill = await redis.cache_get("system:kill_switch")
-        kill_switch = bool(raw_kill) if not isinstance(raw_kill, dict) else bool(raw_kill.get("active", True))
+        kill_switch, _raw_kill = await read_kill_switch(redis)
     except Exception:
         kill_switch = False
     reconcile_paused: str | None = None

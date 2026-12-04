@@ -28,6 +28,7 @@ from shared.events import (
     SignalEvent,
 )
 from shared.redis_client import RedisClient
+from shared.kill_switch import read_kill_switch
 
 from .graph import build_graph
 from .research import StrategyResearcher
@@ -165,7 +166,7 @@ async def _run_evaluation_cycle(
     cycle_id = cycle_id or uuid.uuid4().hex[:12]
 
     # ── Kill switch check ─────────────────────────────────────
-    kill_switch = await redis_client.cache_get("system:kill_switch")
+    kill_switch, _raw_kill = await read_kill_switch(redis_client)
     if kill_switch:
         await logger.awarning(
             "cycle.kill_switch_active",
