@@ -89,6 +89,23 @@ async def traders_predict_single(model_type: str, symbol: str):
     return await _proxy("GET", f"/api/traders/predict/{model_type}/{symbol}")
 
 
+@router.get("/traders/datasets/approved")
+async def traders_approved_datasets(
+    symbol: str | None = None,
+    timeframe: str | None = None,
+):
+    """List approved datasets available to the ML training screen."""
+    params = {}
+    if symbol:
+        params["symbol"] = symbol
+    if timeframe:
+        params["timeframe"] = timeframe
+    return await _proxy(
+        "GET", "/api/traders/datasets/approved",
+        params=params or None,
+    )
+
+
 @router.post("/traders/train")
 async def traders_train(request: Request):
     """Trigger training for specified model types."""
