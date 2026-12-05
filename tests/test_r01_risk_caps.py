@@ -92,8 +92,8 @@ def test_ml_modes_use_shared_runtime_risk_policy(monkeypatch):
 
     for mode in (tm.TradingMode.SCALPING, tm.TradingMode.SWING):
         cfg = tm.get_mode_config(mode)
-        assert cfg.risk_per_trade == 0.0035
-        assert cfg.max_daily_loss_pct == 0.015
-        assert cfg.max_weekly_dd_pct == 0.04
+        assert cfg.risk_per_trade == pytest.approx(0.0035)
+        assert cfg.max_daily_loss_pct == pytest.approx(0.015)
+        assert cfg.max_weekly_dd_pct == pytest.approx(0.04)
         assert cfg.max_daily_trades == 4
         assert cfg.max_open_positions == 2
