@@ -59,6 +59,9 @@ class WalkForwardTrainer:
         self.cfg = config or WalkForwardConfig()
         self.model_dir = Path(self.cfg.model_dir)
         self.model_dir.mkdir(parents=True, exist_ok=True)
+        # Walk-forward classification metrics are not economic promotion
+        # evidence. Keep these artifacts isolated from production champions.
+        self.candidate_dir = self.model_dir / "challenger"
         self._fold_results: list[FoldResult] = []
         self.fold_metadata: dict[str, object] = {}
 
@@ -144,9 +147,24 @@ class WalkForwardTrainer:
                     X_train, feature_names,
                 )
 
-                # LSTM: (_train_lstm) يُمرَّر له train فقط.
-                fold_result.metrics["xgboost_val"] = self._evaluate_on_val(
-                    X_val, y_val, sequences, val_mask,
+                # LSTM sequence windows are split with the same time masks;
+                # no validation labels/windows are included in fitting.
+                if sequences is not None:
+                    if len(sequences) != len(X):
+                        raise ValueError(
+                            f"sequences must align 1:1 with X: {len(sequences)} != {len(X)}"
+                        )
+                    fold_result.metrics["lstm"] = self._train_lstm(
+                        sequences[train_mask], y_train,
+                        sequences[val_mask], y_val,
+                    )
+
+                # Outer validation is evaluated only after fitting on train.
+                fold_result.metrics["validation"] = self._evaluate_on_val(
+                    X_val, y_val,
+                )
+                fold_result.metrics["lgbm_regime_val"] = self._evaluate_lgbm_on_val(
+                    X_val, feature_names,
                 )
 
                 if mlflow_available:
@@ -162,7 +180,8 @@ class WalkForwardTrainer:
             # attribute — the live ensemble needs it to align inference
             # features to the exact column order training used.
             import json as _json
-            (self.model_dir / "feature_names.json").write_text(_json.dumps(feature_names))
+            self.candidate_dir.mkdir(parents=True, exist_ok=True)
+            (self.candidate_dir / "feature_names.json").write_text(_json.dumps(feature_names))
         return list(self._fold_results)
 
     # ── Individual model trainers ─────────────────────────────────────────
@@ -187,6 +206,32 @@ class WalkForwardTrainer:
         metrics = model.train(X, regime_labels, feature_names=names)
         self._lgbm = model
         return metrics
+
+    def _evaluate_lgbm_on_val(
+        self, X_val: np.ndarray, names: list[str] | None,
+    ) -> dict[str, float]:
+        """Evaluate the volatility-regime classifier on the outer val window."""
+        from sklearn.metrics import accuracy_score, f1_score
+
+        model = getattr(self, "_lgbm", None)
+        if model is None or len(X_val) == 0:
+            return {"n_val": int(len(X_val)), "available": 0.0}
+        try:
+            regime_y = LightGBMRegimeModel.label_regimes(
+                self._extract_atr_percentile(X_val, names),
+            )
+            pairs = model.predict_batch(X_val)
+            pred = np.asarray([int(pair[0]) for pair in pairs], dtype=int)
+            return {
+                "accuracy": round(float(accuracy_score(regime_y, pred)), 4),
+                "f1_weighted": round(float(f1_score(
+                    regime_y, pred, average="weighted", zero_division=0,
+                )), 4),
+                "n_val": int(len(regime_y)),
+            }
+        except Exception:
+            logger.warning("outer validation failed for lgbm_regime", exc_info=True)
+            return {"n_val": int(len(X_val)), "evaluation_failed": 1.0}
 
     def _train_lstm(
         self, sequences: np.ndarray, y: np.ndarray,
@@ -329,6 +374,10 @@ class WalkForwardTrainer:
     # ── Persistence ───────────────────────────────────────────────────────
 
     def _save_all(self) -> None:
+        # Never overwrite production artifacts from a walk-forward run:
+        # this trainer has classification/diagnostic metrics, not the economic
+        # PF/DD/trade-count evidence required by Champion Gate.
+        self.candidate_dir.mkdir(parents=True, exist_ok=True)
         savers = [
             ("_xgb", "xgboost_direction.json"),
             ("_lgbm", "lgbm_regime.txt"),
@@ -340,7 +389,7 @@ class WalkForwardTrainer:
             model = getattr(self, attr, None)
             if model is not None:
                 try:
-                    model.save(self.model_dir / filename, mlflow_run=False)
+                    model.save(self.candidate_dir / filename, mlflow_run=False)
                 except Exception:
                     logger.error("Failed to save %s", attr, exc_info=True)
 

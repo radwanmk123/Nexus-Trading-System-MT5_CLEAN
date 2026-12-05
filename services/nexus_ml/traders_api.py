@@ -2082,9 +2082,13 @@ def _train_aux_model_sync(
         }
         det = HMMRegimeDetector()
         meta = det.fit(ohlcv, features=feats)
-        path = Path(MODEL_DIR) / "hmm_regime.pkl"
+        # No economic test metrics are computed in this auxiliary path.
+        # Save as a pending challenger; never replace the live HMM implicitly.
+        path = Path(MODEL_DIR) / "challenger" / "hmm_regime.pkl"
         det.save(path)
-        return {"model": "hmm", "path": str(path), **{
+        return {"model": "hmm", "path": str(path),
+                "promotion_status": "pending_economic_validation",
+                "production_unchanged": True, **{
             k: float(v) for k, v in meta.items() if isinstance(v, (int, float))
         }}
 
@@ -2110,9 +2114,13 @@ def _train_aux_model_sync(
             )
         model = LSTMSequenceModel({"seq_len": seq_len, "epochs": 8, "patience": 3})
         metrics = model.train(seq, y_seq, val_split=0.15)
-        path = Path(MODEL_DIR) / symbol.upper() / "lstm_sequence.pt"
+        # LSTM accuracy alone is not Champion Gate evidence. Keep the
+        # candidate separate until an economic test split has been evaluated.
+        path = Path(MODEL_DIR) / symbol.upper() / "challenger" / "lstm_sequence.pt"
         model.save(path, mlflow_run=False)
-        return {"model": "lstm", "path": str(path), "samples": len(seq), **metrics}
+        return {"model": "lstm", "path": str(path), "samples": len(seq),
+                "promotion_status": "pending_economic_validation",
+                "production_unchanged": True, **metrics}
 
     raise ValueError(f"No aux trainer for {model_type}")
 
