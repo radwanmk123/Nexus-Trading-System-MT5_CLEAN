@@ -147,6 +147,11 @@ class RulesEngine:
         """
         if not isinstance(settings, dict):
             return
+        if "risk_per_trade_pct" in settings:
+            self._cfg.max_risk_per_trade_pct = min(
+                float(settings["risk_per_trade_pct"]),
+                _HARDCODED_CAPS["max_risk_per_trade_pct"],
+            )
         if "max_daily_loss_pct" in settings:
             self._cfg.max_daily_loss_pct = min(
                 float(settings["max_daily_loss_pct"]),
