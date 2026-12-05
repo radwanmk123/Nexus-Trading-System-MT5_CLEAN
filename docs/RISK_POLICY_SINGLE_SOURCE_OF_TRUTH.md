@@ -111,3 +111,9 @@ A source-level audit was committed as `docs/SLTP_COST_PARITY_AUDIT.md`. It recor
 This audit deliberately did **not** change code or numeric defaults: the current paths do not share the same definition of one-way versus round-trip cost, and they use materially different spread/slippage assumptions and barrier geometry. A mechanical unification would alter training labels and reported backtest economics without an approved cost/label definition. The next implementation gate is to define those semantics and preserve legacy dataset reproducibility before migrating consumers.
 
 Audit commit: `f457b26fb56843eca8c4225c7d6a280b4d5ebb9f`.
+
+### Approved execution-cost definition and v1 foundation (2026-12-05)
+
+The owner approved a cost definition based on observed historical spread where available, adverse entry/exit slippage, and actual broker commission, normalized to symbol price units while preserving historical reproducibility. A versioned calculation foundation is committed in `shared/execution_costs.py`; its semantics and limitations are documented in `docs/EXECUTION_COST_CONTRACT_V1.md`. Separate component provenance is required, and no guessed numeric defaults are supplied.
+
+This helper is not yet wired into Triple Barrier labels, dataset identity, or either backtest engine. The cost migration therefore remains pending; no existing live/backtest defaults were changed.
