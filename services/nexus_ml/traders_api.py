@@ -1986,16 +1986,19 @@ async def _run_training(
         data = await _fetch_training_data(symbols, timeframes)
         X, y, ohlcv, feature_names, sample_weight, split = data
 
-        # honest evaluation: train on the registered train split, backtest on
-        # the untouched test split. Previously both used every row (in-sample).
+        # Strict temporal roles: train fits parameters, validation selects a
+        # challenger, and test remains untouched until after the gate decision.
         m_train = split == "train"
+        m_val = split == "val"
         m_test = split == "test"
         X_tr, y_tr, ohlcv_tr, sw_tr = X[m_train], y[m_train], ohlcv[m_train], sample_weight[m_train]
+        X_val, y_val, ohlcv_val = X[m_val], y[m_val], ohlcv[m_val]
         X_te, y_te, ohlcv_te = X[m_test], y[m_test], ohlcv[m_test]
-        if len(X_tr) == 0 or len(X_te) == 0:
+        if len(X_tr) == 0 or len(X_val) == 0 or len(X_te) == 0:
             raise DatasetIdentityError(
-                field="split", expected="non-empty train and test splits",
-                actual=f"train={len(X_tr)} test={len(X_te)}",
+                field="split",
+                expected="non-empty train, validation, and test splits",
+                actual=f"train={len(X_tr)} val={len(X_val)} test={len(X_te)}",
             )
 
         # Pass default symbol so pip_value is correctly inferred during training
@@ -2004,8 +2007,8 @@ async def _run_training(
         for model_type in model_types:
             try:
                 logger.info(
-                    "Training %s trader on %d train samples (test=%d, held out)...",
-                    model_type, len(X_tr), len(X_te),
+                    "Training %s trader on %d train samples (val=%d, test=%d held out)...",
+                    model_type, len(X_tr), len(X_val), len(X_te),
                 )
                 if model_type in ("hmm", "lstm"):
                     # نماذج مساعدة: بوابة same dataset + تقييم زمني منفصل،
@@ -2028,7 +2031,8 @@ async def _run_training(
                 metrics = await asyncio.to_thread(
                     _train_and_backtest_sync,
                     trader, model_type, X_tr, y_tr, ohlcv_tr, feature_names,
-                    default_symbol, sw_tr, X_te, y_te, ohlcv_te,
+                    default_symbol, sw_tr, X_val, y_val, ohlcv_val,
+                    X_te, y_te, ohlcv_te,
                 )
                 logger.info("Trader %s training complete: %s", model_type, metrics)
 
@@ -2137,8 +2141,11 @@ def _train_and_backtest_sync(
     X_eval: np.ndarray | None = None,
     y_eval: np.ndarray | None = None,
     ohlcv_eval: np.ndarray | None = None,
+    X_test: np.ndarray | None = None,
+    y_test: np.ndarray | None = None,
+    ohlcv_test: np.ndarray | None = None,
 ) -> dict:
-    """Synchronous train + save + backtest for one trader.
+    """Train on train, gate on validation, then report once on untouched test.
 
     Runs inside ``asyncio.to_thread`` so it never blocks the event loop.
     """
@@ -2180,23 +2187,19 @@ def _train_and_backtest_sync(
     staged_path.parent.mkdir(parents=True, exist_ok=True)
     trader.save(staged_path)
 
-    # Evaluation must use the held-out test split, not the training rows.
+    # Validation is the only split used to decide whether this challenger
+    # may replace the current champion. Test is not consulted by the gate.
+    if X_eval is None or y_eval is None or ohlcv_eval is None or len(X_eval) == 0:
+        raise ValueError("Champion Gate requires a non-empty validation split")
     _run_backtest_for_trader(
-        trader,
-        X_eval if X_eval is not None else X,
-        y_eval if y_eval is not None else y,
-        ohlcv_eval if ohlcv_eval is not None else ohlcv,
-        feature_names,
-        default_symbol,
+        trader, X_eval, y_eval, ohlcv_eval, feature_names, default_symbol,
     )
-
-    # المقاييس بعد الباكتيست كُتبت في trader._performance — نُثبّتها في ملف
-    # المرشّح قبل الحكم حتى تُقرأ المقاييس الصحيحة عند المقارنة.
     perf = trader._performance  # noqa: SLF001
     trader.save(staged_path)
 
+    raw_pf = getattr(perf, "profit_factor", None)
     gate_metrics = {
-        "profit_factor": float(getattr(perf, "profit_factor", 0.0) or 0.0),
+        "profit_factor": None if raw_pf is None else float(raw_pf),
         "expectancy": float(getattr(perf, "expectancy", 0.0) or 0.0),
         "win_rate": float(getattr(perf, "win_rate", 0.0) or 0.0),
         "max_drawdown": float(getattr(perf, "max_drawdown", 0.0) or 0.0),
@@ -2217,16 +2220,40 @@ def _train_and_backtest_sync(
         "profit_factor": gate_metrics["profit_factor"],
         "total_trades": gate_metrics["total_trades"],
     }
+    selected_for_test = verdict.promoted
     if verdict.promoted:
         # النموذج العامل الحالي في الذاكرة = المرشّح الذي رُقّي
         logger.info("gate: %s رُقّي (%s)", model_type, verdict.code)
     else:
         # التراجع إلى النموذج العامل السابق حتى لا يُستخدم في الجلسة نموذج مرفوض
-        reloaded = trader.load(production_path)
+        selected_for_test = bool(trader.load(production_path))
         logger.warning(
             "gate: %s مرفوض (%s) — %s | أُعيد تحميل النموذج العامل=%s",
-            model_type, verdict.code, verdict.reason, reloaded,
+            model_type, verdict.code, verdict.reason, selected_for_test,
         )
+
+    # The untouched test split is evaluated only after selection. Its metrics
+    # are reporting-only and cannot change the promotion verdict.
+    if X_test is not None and y_test is not None and ohlcv_test is not None:
+        if selected_for_test and len(X_test):
+            _run_backtest_for_trader(
+                trader, X_test, y_test, ohlcv_test, feature_names, default_symbol,
+            )
+            test_perf = trader._performance  # noqa: SLF001
+            test_pf = getattr(test_perf, "profit_factor", None)
+            metrics["test_evaluation"] = {
+                "profit_factor": None if test_pf is None else float(test_pf),
+                "expectancy": float(getattr(test_perf, "expectancy", 0.0) or 0.0),
+                "win_rate": float(getattr(test_perf, "win_rate", 0.0) or 0.0),
+                "max_drawdown": float(getattr(test_perf, "max_drawdown", 0.0) or 0.0),
+                "total_trades": int(getattr(test_perf, "total_trades", 0) or 0),
+                "used_for_promotion": False,
+            }
+        else:
+            metrics["test_evaluation"] = {
+                "skipped": "no_selected_champion",
+                "used_for_promotion": False,
+            }
     return metrics
 
 
