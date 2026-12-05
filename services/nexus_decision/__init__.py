@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from shared.risk_sizing import calc_lot, validate_stop_levels
+from shared import runtime_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC_PATH = ROOT / "config" / "broker_specs.json"
@@ -28,12 +29,7 @@ SPEC_PATH = ROOT / "config" / "broker_specs.json"
 CONF_THRESHOLD = float(os.getenv("NEXUS_DECISION_MIN_PROB", "0.60"))
 REGIME_MODE = os.getenv("NEXUS_DECISION_REGIME_MODE", "trending_only")  # trending_only | any
 TRENDING_MIN_ADX = float(os.getenv("NEXUS_DECISION_TRENDING_ADX", "20"))
-RISK_PCT = float(os.getenv("NEXUS_DECISION_RISK_PCT", "0.01"))
-
-# Portfolio risk caps (I-007) — defaults aligned with config/risk_rules.yaml;
-# runtime values may be tightened via env.
-DAILY_LOSS_LIMIT_PCT = float(os.getenv("NEXUS_DECISION_DAILY_LOSS_LIMIT_PCT", "20.0"))
-MAX_OPEN_POSITIONS = int(os.getenv("NEXUS_DECISION_MAX_OPEN_POSITIONS", "5"))
+# Risk-budget values are read from the shared runtime policy at decision time.
 
 _REGIME_BOOSTER = None
 
@@ -109,14 +105,24 @@ def decide(
     if prob < th:
         return Decision("NO_TRADE", f"prob {prob:.3f} < threshold {th}", trace)
 
-    # Gate 4 — portfolio/risk caps (I-007): daily loss + concurrent exposure
+    # Gate 4 — portfolio/risk caps: canonical runtime policy (percent units).
+    policy = runtime_settings.get_cached()
+    daily_loss_limit_pct = float(policy["max_daily_loss_pct"])
+    max_open_positions = int(policy["max_open_positions"])
+    risk_per_trade_pct = float(policy["risk_per_trade_pct"])
     daily_loss = float(econ.get("daily_loss_pct", 0.0) or 0.0)
     open_positions = int(econ.get("open_positions", 0) or 0)
-    trace["risk_caps"] = {"daily_loss_pct": daily_loss, "open_positions": open_positions}
-    if daily_loss >= DAILY_LOSS_LIMIT_PCT:
-        return Decision("NO_TRADE", f"daily loss {daily_loss}% >= limit {DAILY_LOSS_LIMIT_PCT}% (kill-switch)", trace)
-    if open_positions >= MAX_OPEN_POSITIONS:
-        return Decision("NO_TRADE", f"open positions {open_positions} >= max {MAX_OPEN_POSITIONS}", trace)
+    trace["risk_caps"] = {
+        "daily_loss_pct": daily_loss,
+        "daily_loss_limit_pct": daily_loss_limit_pct,
+        "open_positions": open_positions,
+        "max_open_positions": max_open_positions,
+        "risk_per_trade_pct": risk_per_trade_pct,
+    }
+    if daily_loss >= daily_loss_limit_pct:
+        return Decision("NO_TRADE", f"daily loss {daily_loss}% >= limit {daily_loss_limit_pct}% (kill-switch)", trace)
+    if open_positions >= max_open_positions:
+        return Decision("NO_TRADE", f"open positions {open_positions} >= max {max_open_positions}", trace)
 
     # Sizing from the REAL spec
     if entry <= 0 or atr <= 0:
@@ -124,7 +130,7 @@ def decide(
     sl = entry - 1.0 * atr
     tp = entry + 1.5 * atr
     try:
-        sizing = calc_lot(spec, balance=balance, risk_pct=RISK_PCT, entry=entry, sl=sl)
+        sizing = calc_lot(spec, balance=balance, risk_pct=risk_per_trade_pct / 100.0, entry=entry, sl=sl)
     except ValueError as exc:
         return Decision("NO_TRADE", f"sizing rejected: {exc}", trace)
     problems = validate_stop_levels(spec, side="BUY", entry=entry, sl=sl, tp=tp)
