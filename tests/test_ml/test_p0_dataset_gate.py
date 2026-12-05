@@ -71,10 +71,15 @@ def registry_db(tmp_path: Path) -> dict:
     con.execute(_training_ddl())
     con.execute(_registry_ddl())
 
-    n = 24
+    # One full horizon bar is purged at each train/val boundary:
+    # train indices 0..14, embargo 15, val 16..18, embargo 19, test 20..23.
+    raw_n = 24
     t0 = datetime(2026, 1, 1, 0, 0, 0)
-    timestamps = [t0 + timedelta(minutes=5 * i) for i in range(n)]
-    splits = ["train"] * 16 + ["val"] * 4 + ["test"] * 4
+    raw_timestamps = [t0 + timedelta(minutes=5 * i) for i in range(raw_n)]
+    keep = list(range(15)) + list(range(16, 19)) + list(range(20, 24))
+    timestamps = [raw_timestamps[i] for i in keep]
+    n = len(timestamps)
+    splits = ["train"] * 15 + ["val"] * 3 + ["test"] * 4
     created = datetime.now(timezone.utc).replace(tzinfo=None)
 
     fhash = gate.feature_schema_hash(SYMBOL, list(gate.BUILD_FEATURE_NAMES_43))
@@ -97,10 +102,10 @@ def registry_db(tmp_path: Path) -> dict:
         "source_min_ts": None,
         "source_max_ts": None,
         "train_start": timestamps[0],
-        "train_end": timestamps[15],
-        "val_start": timestamps[16],
-        "val_end": timestamps[19],
-        "test_start": timestamps[20],
+        "train_end": timestamps[14],
+        "val_start": timestamps[15],
+        "val_end": timestamps[17],
+        "test_start": timestamps[18],
         "test_end": timestamps[-1],
         "model_input_feature_names_json": json.dumps(
             list(gate.MODEL_INPUT_FEATURE_NAMES_40)
