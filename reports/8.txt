@@ -1,0 +1,194 @@
+Microsoft Windows [Version 10.0.19045.6466]
+(c) Microsoft Corporation. All rights reserved.
+
+C:\WINDOWS\system32>cd /d D:\Nexus-Trading-System-MT5_CLEAN && git pull origin main && STOP-NEXUS.bat
+remote: Enumerating objects: 12, done.
+remote: Counting objects: 100% (12/12), done.
+remote: Compressing objects: 100% (5/5), done.
+remote: Total 8 (delta 5), reused 4 (delta 3), pack-reused 0 (from 0)
+Unpacking objects: 100% (8/8), 3.87 KiB | 4.00 KiB/s, done.
+From https://github.com/radwanmk123/Nexus-Trading-System-MT5_CLEAN
+ * branch            main       -> FETCH_HEAD
+   13ef14a..8b76f9d  main       -> origin/main
+Updating 13ef14a..8b76f9d
+Fast-forward
+ reports/6.txt                   | 83 +++++++++++++++++++++++++++++++++++++++++
+ scripts/verify_after_restart.py | 49 +++++++++++++++++++++---
+ 2 files changed, 126 insertions(+), 6 deletions(-)
+ create mode 100644 reports/6.txt
+========================================
+       NEXUS TRADER - STOP
+========================================
+No NEXUS stack manager PID file was found.
+This package only stops stacks started with START-NEXUS.bat.
+Manually launched processes have not been stopped.
+
+Press any key to continue . . .
+
+D:\Nexus-Trading-System-MT5_CLEAN>cd /d D:\Nexus-Trading-System-MT5_CLEAN && powershell -ExecutionPolicy Bypass -File START-NEXUS.ps1
+========================================
+       NEXUS TRADER - START
+========================================
+Stopping leftover MT5 tick session PID 3864...
+Stopping leftover MT5 tick session PID 10472...
+These NEXUS application ports are already occupied:
+
+Port   PID Process
+----   --- -------
+9000  7148 python
+9001  9932 python
+9002 10508 python
+9003 10068 python
+9004  2592 python
+9005  5504 python
+9007  9404 python
+9008  7556 python
+
+
+
+START-NEXUS: To avoid duplicate services, stop manually launched NEXUS service and Dashboard terminals first. Redis on 6379 may remain running.
+
+D:\Nexus-Trading-System-MT5_CLEAN>cd /d D:\Nexus-Trading-System-MT5_CLEAN && git pull origin main && STOP-NEXUS.bat
+From https://github.com/radwanmk123/Nexus-Trading-System-MT5_CLEAN
+ * branch            main       -> FETCH_HEAD
+Already up to date.
+========================================
+       NEXUS TRADER - STOP
+========================================
+No NEXUS stack manager PID file was found.
+This package only stops stacks started with START-NEXUS.bat.
+Manually launched processes have not been stopped.
+
+Press any key to continue . . .
+
+D:\Nexus-Trading-System-MT5_CLEAN>cd /d D:\Nexus-Trading-System-MT5_CLEAN && powershell -ExecutionPolicy Bypass -File START-NEXUS.ps1
+========================================
+       NEXUS TRADER - START
+========================================
+Stopping leftover MT5 tick session PID 10640...
+Stopping leftover MT5 tick session PID 2340...
+These NEXUS application ports are already occupied:
+
+Port   PID Process
+----   --- -------
+9000  7148 python
+9001  9932 python
+9002 10508 python
+9003 10068 python
+9004  2592 python
+9005  5504 python
+9007  9404 python
+9008  7556 python
+
+
+
+START-NEXUS: To avoid duplicate services, stop manually launched NEXUS service and Dashboard terminals first. Redis on 6379 may remain running.
+
+D:\Nexus-Trading-System-MT5_CLEAN>cd /d D:\Nexus-Trading-System-MT5_CLEAN && git pull origin main && STOP-NEXUS.bat
+remote: Enumerating objects: 15, done.
+remote: Counting objects: 100% (15/15), done.
+remote: Compressing objects: 100% (7/7), done.
+remote: Total 10 (delta 5), reused 4 (delta 2), pack-reused 0 (from 0)
+Unpacking objects: 100% (10/10), 4.11 KiB | 4.00 KiB/s, done.
+From https://github.com/radwanmk123/Nexus-Trading-System-MT5_CLEAN
+ * branch            main       -> FETCH_HEAD
+   8b76f9d..9b19ca0  main       -> origin/main
+Updating 8b76f9d..9b19ca0
+Fast-forward
+ reports/reports/outbox/7.txt | 87 ++++++++++++++++++++++++++++++++++++++++++++
+ scripts/force_stop_nexus.bat | 85 +++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 172 insertions(+)
+ create mode 100644 reports/reports/outbox/7.txt
+ create mode 100644 scripts/force_stop_nexus.bat
+========================================
+       NEXUS TRADER - STOP
+========================================
+No NEXUS stack manager PID file was found.
+This package only stops stacks started with START-NEXUS.bat.
+Manually launched processes have not been stopped.
+
+Press any key to continue . . .
+
+D:\Nexus-Trading-System-MT5_CLEAN>cd /d D:\Nexus-Trading-System-MT5_CLEAN && powershell -ExecutionPolicy Bypass -File START-NEXUS.ps1
+========================================
+       NEXUS TRADER - START
+========================================
+Stopping leftover MT5 tick session PID 7012...
+Stopping leftover MT5 tick session PID 2232...
+These NEXUS application ports are already occupied:
+
+Port   PID Process
+----   --- -------
+9000  7148 python
+9001  9932 python
+9002 10508 python
+9003 10068 python
+9004  2592 python
+9005  5504 python
+9007  9404 python
+9008  7556 python
+
+
+
+START-NEXUS: To avoid duplicate services, stop manually launched NEXUS service and Dashboard terminals first. Redis on 6379 may remain running.
+
+D:\Nexus-Trading-System-MT5_CLEAN>cd /d D:\Nexus-Trading-System-MT5_CLEAN && git pull origin main && scripts\force_stop_nexus.bat
+From https://github.com/radwanmk123/Nexus-Trading-System-MT5_CLEAN
+ * branch            main       -> FETCH_HEAD
+Already up to date.
+================================================================
+   NEXUS - FORCE STOP (manually launched services)
+================================================================
+
+[1/3] Python PIDs listening on NEXUS ports
+      port 9000  ->  python.exe  PID 7148
+           killed
+      port 9001  ->  python.exe  PID 9932
+           killed
+      port 9002  ->  python.exe  PID 10508
+           killed
+      port 9003  ->  python.exe  PID 10068
+           killed
+      port 9004  ->  python.exe  PID 2592
+           killed
+      port 9005  ->  python.exe  PID 5504
+           killed
+      port 9007  ->  python.exe  PID 9404
+           killed
+      port 9008  ->  python.exe  PID 7556
+           killed
+
+[2/3] Waiting for ports to be released
+      all NEXUS ports are free
+
+[3/3] Removing the stale manager marker
+      no manager.pid present
+
+================================================================
+   DONE. Now start the stack with:
+     START-NEXUS.bat
+
+   Starting the stack THIS WAY is what makes STOP-NEXUS.bat
+   work next time - it writes the manager PID file.
+================================================================
+
+Press any key to continue . . .
+
+D:\Nexus-Trading-System-MT5_CLEAN>cd /d D:\Nexus-Trading-System-MT5_CLEAN && START-NEXUS.bat
+========================================
+       NEXUS TRADER - START
+========================================
+These NEXUS application ports are already occupied:
+
+Port  PID Process
+----  --- -------
+9000 7916 python
+9005 6524 python
+
+
+
+START-NEXUS: To avoid duplicate services, stop manually launched NEXUS service and Dashboard terminals first. Redis on 6379 may remain running.
+
+Press any key to continue . . .
+
+D:\Nexus-Trading-System-MT5_CLEAN>
