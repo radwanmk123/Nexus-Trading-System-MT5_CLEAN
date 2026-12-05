@@ -51,3 +51,13 @@ Do not manually insert an approval row, invent an owner identity, change the ID 
 - No local API/database access was available in this repository-only session.
 - Pytest, TypeScript build, service restart, endpoint integration, actual database registry state and a training run have **not** been verified here.
 - No model was trained and no production/champion model was changed by this fix.
+
+### Read-only local diagnostic
+
+After updating the local checkout, run:
+
+```bat
+.venv\\Scripts\\python.exe scripts\\inspect_training_registry.py
+```
+
+The script uses the same `training_db_path()` resolver as the gate, opens DuckDB read-only, and reports each existing dataset ID, row/split counts, time bounds, feature hash, and registry/approval state. Share its output before registering or approving anything. It does not modify the database.
