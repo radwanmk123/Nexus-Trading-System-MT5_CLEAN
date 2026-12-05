@@ -16,7 +16,8 @@ import {
   Play,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { APPROVED_DATASET_ID, APPROVED_SYMBOL, APPROVED_TIMEFRAME } from '@/lib/training-dataset';
+const APPROVED_SYMBOL = 'XAUUSD';
+const APPROVED_TIMEFRAME = 'M5';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:9000';
 
@@ -48,6 +49,17 @@ interface ModelPerformance {
     timestamp: string;
     reasoning: string;
   }>;
+}
+
+interface ApprovedDataset {
+  dataset_id: string;
+  symbol: string;
+  timeframe: string;
+  dataset_row_count: number;
+  dataset_min_ts: string;
+  dataset_max_ts: string;
+  approved_by: string;
+  approved_at: string;
 }
 
 interface TraderStatus {
@@ -188,6 +200,9 @@ export default function MLModelsPage() {
   const [loading, setLoading] = useState(true);
   const [training, setTraining] = useState(false);
   const [error, setError] = useState('');
+  const [approvedDatasets, setApprovedDatasets] = useState<ApprovedDataset[]>([]);
+  const [selectedDatasetId, setSelectedDatasetId] = useState('');
+  const [datasetRegistryMessage, setDatasetRegistryMessage] = useState('Loading approved datasets…');
 
   const fetchStatus = useCallback(async () => {
     // Abort after 8s so the panel never hangs on "Loading…" while the ML
@@ -211,6 +226,40 @@ export default function MLModelsPage() {
     }
   }, []);
 
+  const fetchApprovedDatasets = useCallback(async () => {
+    try {
+      const params = new URLSearchParams({
+        symbol: APPROVED_SYMBOL,
+        timeframe: APPROVED_TIMEFRAME,
+      });
+      const res = await fetch(`${API}/api/ml/traders/datasets/approved?${params.toString()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const payload = await res.json();
+      const items: ApprovedDataset[] = Array.isArray(payload?.datasets) ? payload.datasets : [];
+      setApprovedDatasets(items);
+      setSelectedDatasetId(current =>
+        current && items.some(item => item.dataset_id === current)
+          ? current
+          : items.length === 1 ? items[0].dataset_id : ''
+      );
+      setDatasetRegistryMessage(
+        items.length
+          ? `${items.length} approved XAUUSD/M5 dataset(s) available`
+          : payload?.message || 'No approved XAUUSD/M5 dataset is registered. Training is disabled until a dataset is registered and explicitly approved.'
+      );
+    } catch (err) {
+      setApprovedDatasets([]);
+      setSelectedDatasetId('');
+      setDatasetRegistryMessage(
+        `Could not load approved datasets: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchApprovedDatasets();
+  }, [fetchApprovedDatasets]);
+
   useEffect(() => {
     fetchStatus();
     const id = setInterval(fetchStatus, 10_000);
@@ -218,6 +267,10 @@ export default function MLModelsPage() {
   }, [fetchStatus]);
 
   const handleTrain = async () => {
+    if (!selectedDatasetId) {
+      setError('No approved XAUUSD/M5 dataset is selected.');
+      return;
+    }
     setTraining(true);
     setError('');
     try {
@@ -228,7 +281,7 @@ export default function MLModelsPage() {
           model_types: ['ml'],
           symbols: [APPROVED_SYMBOL],
           timeframes: [APPROVED_TIMEFRAME],
-          dataset_id: APPROVED_DATASET_ID,
+          dataset_id: selectedDatasetId,
         }),
       });
       if (!res.ok) {
@@ -273,7 +326,7 @@ export default function MLModelsPage() {
         )}
         <button
           onClick={handleTrain}
-          disabled={training}
+          disabled={training || !selectedDatasetId}
           className={cn(
             'flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-medium border transition-all',
             training
@@ -286,7 +339,36 @@ export default function MLModelsPage() {
           ) : (
             <Play className="h-3 w-3" />
           )}
-          {training ? 'Training...' : 'Train Model'}
+          {training ? 'Training...' : selectedDatasetId ? 'Train Model' : 'No Approved Dataset'}
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-primary/20 bg-bg-card px-3 py-2 text-[10px] font-mono">
+        <span className="text-text-muted">Training Dataset · {APPROVED_SYMBOL}/{APPROVED_TIMEFRAME}</span>
+        {approvedDatasets.length > 0 ? (
+          <select
+            value={selectedDatasetId}
+            onChange={event => setSelectedDatasetId(event.target.value)}
+            disabled={training}
+            className="min-w-[260px] rounded border border-border-primary/30 bg-bg-primary px-2 py-1 text-text-primary"
+          >
+            <option value="">Select approved dataset…</option>
+            {approvedDatasets.map(dataset => (
+              <option key={dataset.dataset_id} value={dataset.dataset_id}>
+                {dataset.dataset_id} · {dataset.dataset_row_count.toLocaleString()} rows
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span className="text-neon-gold">{datasetRegistryMessage}</span>
+        )}
+        <button
+          type="button"
+          onClick={fetchApprovedDatasets}
+          disabled={training}
+          className="ml-auto rounded border border-border-primary/30 px-2 py-1 text-text-secondary hover:text-text-primary disabled:opacity-50"
+        >
+          Refresh datasets
         </button>
       </div>
 
