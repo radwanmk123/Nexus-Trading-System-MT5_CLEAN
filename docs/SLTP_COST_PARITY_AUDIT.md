@@ -124,3 +124,9 @@ Before code migration, explicitly define:
 - No service was restarted and no live order was sent.
 - No pytest, training run, or backtest was executed in this audit session.
 - The risk-budget migration remains partial; this document does not claim live/runtime verification.
+
+## 7. Cost contract v1 added (2026-12-05)
+
+The approved cost definition is now represented by `shared/execution_costs.py` and documented in `docs/EXECUTION_COST_CONTRACT_V1.md`. It requires explicit bid/mid price basis, entry/exit spread, adverse entry/exit slippage, round-trip commission per standard lot, lot size, currency agreement and separate provenance for each cost component. For bid candles it charges entry spread to BUY and exit spread to SELL; for mid candles it uses half of each spread. The helper rejects unsupported non-USD PnL currency because the current `AssetSpec.pip_value_per_lot` is USD-denominated.
+
+Tests were added in `tests/test_risk/test_execution_costs.py`. The helper is not yet consumed by labels, dataset building, or either backtest engine. This is a contract foundation, **not end-to-end parity**. Existing numeric defaults and live behavior remain unchanged.
