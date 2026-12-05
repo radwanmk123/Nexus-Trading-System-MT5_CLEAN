@@ -27,6 +27,7 @@ import structlog
 import yaml
 
 from shared.constants import DEFAULT_RISK_PARAMS
+from shared import runtime_settings
 from shared.redis_client import RedisClient
 from shared.kill_switch import kill_switch_reason, read_kill_switch
 
@@ -79,8 +80,9 @@ class RiskManagerAgent(BaseAgent):
             return state
 
         equity = await _get_account_equity()
+        risk_policy = await runtime_settings.get_settings(self.redis)
 
-        breaker_results = await self._check_circuit_breakers(state, equity)
+        breaker_results = await self._check_circuit_breakers(state, equity, risk_policy)
         triggered = [b for b in breaker_results if b["triggered"]]
 
         if triggered:
@@ -147,9 +149,9 @@ class RiskManagerAgent(BaseAgent):
 
         sl_price = entry - sl_distance if verdict == "BUY" else entry + sl_distance
 
-        risk_pct = self.rules.get("capital", {}).get(
-            "max_risk_per_trade_pct",
-            DEFAULT_RISK_PARAMS["max_risk_per_trade_pct"],
+        risk_pct = min(
+            float(risk_policy["risk_per_trade_pct"]),
+            float(DEFAULT_RISK_PARAMS["max_risk_per_trade_pct"]),
         )
 
         try:
@@ -286,8 +288,11 @@ class RiskManagerAgent(BaseAgent):
 
         return state
 
-    async def _check_circuit_breakers(self, state: AgentState, equity: float) -> list[dict]:
-        """Check ALL inviolable circuit breakers including dynamic limits."""
+    async def _check_circuit_breakers(
+        self, state: AgentState, equity: float, risk_policy: dict[str, Any] | None = None
+    ) -> list[dict]:
+        """Check ALL inviolable circuit breakers using the shared runtime risk policy."""
+        risk_policy = risk_policy or runtime_settings.get_cached()
         breakers: list[dict] = []
 
         # ── Kill switch (shared with nexus_risk via Redis) ─────────
@@ -335,7 +340,7 @@ class RiskManagerAgent(BaseAgent):
         except Exception:
             exposure = {}
 
-        max_daily_loss = self.rules.get("capital", {}).get("max_daily_loss_pct", 5.0)
+        max_daily_loss = float(risk_policy["max_daily_loss_pct"])
         daily_loss = exposure.get("daily_loss_pct", 0.0)
         breakers.append({
             "name": "daily_loss_limit",
@@ -344,7 +349,7 @@ class RiskManagerAgent(BaseAgent):
             "value": daily_loss,
         })
 
-        max_weekly_dd = self.rules.get("capital", {}).get("max_weekly_drawdown_pct", 8.0)
+        max_weekly_dd = float(risk_policy["max_weekly_dd_pct"])
         weekly_dd = exposure.get("weekly_dd_pct", 0.0)
         breakers.append({
             "name": "weekly_drawdown",
@@ -353,7 +358,7 @@ class RiskManagerAgent(BaseAgent):
             "value": weekly_dd,
         })
 
-        max_positions = self.rules.get("exposure", {}).get("max_simultaneous_positions", 3)
+        max_positions = int(risk_policy["max_open_positions"])
         open_positions = exposure.get("open_positions", 0)
         breakers.append({
             "name": "max_positions",
@@ -364,7 +369,7 @@ class RiskManagerAgent(BaseAgent):
 
         trade_controls = self.rules.get("trade_controls", {})
 
-        config_limit = trade_controls.get("daily_trade_limit", 0)
+        config_limit = int(risk_policy["max_daily_trades"])
         effective_limit = config_limit if config_limit > 0 else dynamic_daily_limit(equity)
         trades_today = await get_trade_count_today()
         breakers.append({
