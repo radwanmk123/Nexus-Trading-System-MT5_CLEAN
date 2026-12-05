@@ -95,7 +95,7 @@ def main() -> int:
     line("=")
 
     # 1 -- are the fix commits present in history?
-    head("[1/5] Are the three fix commits in your history?")
+    head("[1/6] Are the three fix commits in your history?")
     sha = git_sha()
     print("      HEAD = " + (sha or "(cannot read - not a git repo?)"))
     if not sha:
@@ -108,7 +108,7 @@ def main() -> int:
                 bad(csha + " MISSING (" + desc + ") -> run: git pull origin main")
 
     # 2 -- nexus-ml alive
-    head("[2/5] nexus-ml listening on 9003?")
+    head("[2/6] nexus-ml listening on 9003?")
     code, body = get(ML + "/health", 5.0)
     print("      GET /health -> " + str(code))
     if code == 200:
@@ -124,7 +124,7 @@ def main() -> int:
         bad("health returned " + str(code) + " (expected 200)")
 
     # 3 -- the actual clamp values
-    head("[3/5] Are the NEW SL/TP limits live?")
+    head("[3/6] Are the NEW SL/TP limits live?")
     code, body = get(ML + "/api/traders/mode", 10.0)
     if code != 200:
         bad("/api/traders/mode returned " + str(code))
@@ -147,8 +147,8 @@ def main() -> int:
         else:
             bad("unexpected limits: sl=" + sl + " tp=" + tp)
 
-    # 4 -- /comparison must not 500
-    head("[4/5] Does /comparison survive a zero/no-pnl trade? (was 500)")
+    # 4 -- /comparison must not 500 AND must not crown an untraded model
+    head("[4/6] /comparison: no crash, and best_model is not an untraded model?")
     code, body = get(ML + "/api/traders/comparison", 20.0)
     print("      GET /api/traders/comparison -> " + str(code))
     if code == 200:
@@ -171,13 +171,31 @@ def main() -> int:
                 )
             )
         print("      note: PF showing 'undefined' is CORRECT, not a bug.")
+
+        # F-stale-code (2026-12-04): the commit check is not enough.
+        # Seen for real: a service running old code while every commit is
+        # present in history (report 6.txt: best_model = GenAI Agents after
+        # pulling 03a5764 with no restart). This behavioural check catches
+        # the stale process. The new code never crowns a model with 0 trades.
+        board = {str(e.get("name")): e for e in (data.get("leaderboard") or [])}
+        best_name = str(data.get("best_model") or "")
+        if not best_name:
+            ok("no model crowned (correct when nobody has trades)")
+        elif best_name in board and int(board[best_name].get("total_trades") or 0) <= 0:
+            bad(
+                "best_model='" + best_name + "' has 0 trades -> "
+                "the service is running STALE code. Restart: "
+                "STOP-NEXUS.bat then START-NEXUS.ps1"
+            )
+        else:
+            ok("best_model='" + best_name + "' has real trades")
     elif code == 500:
         bad("/comparison still returns 500 -> fix b418d4a did not load")
     else:
         bad("/comparison returned " + str(code))
 
     # 5 -- dashboard
-    head("[5/5] Dashboard on 3100?")
+    head("[5/6] Dashboard on 3100?")
     code, _ = get(DASH, 15.0)
     print("      GET / -> " + str(code))
     if code == 200:
@@ -188,6 +206,25 @@ def main() -> int:
         warn("no answer on 3100 - Next.js dev may still be compiling, retry in 60s")
     else:
         warn("dashboard returned " + str(code) + " - retry in 60s")
+
+    # 6 -- loaded code freshness
+    head("[6/6] Is the running service newer than the code on disk?")
+    import os
+    import time
+
+    src = os.path.join("services", "nexus_ml", "traders_api.py")
+    if not os.path.isfile(src):
+        warn("cannot find " + src + " - run from the project root")
+    else:
+        age_min = (time.time() - os.path.getmtime(src)) / 60.0
+        print("      last change to trades_api.py: %.1f min ago" % age_min)
+        if age_min < 30:
+            warn(
+                "code changed recently. If checks 3-4 failed, the service "
+                "process is older than the code -> restart it."
+            )
+        else:
+            ok("code has been stable for a while")
 
     # verdict
     print()
