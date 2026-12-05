@@ -509,6 +509,93 @@ async def predict_single(model_type: str, symbol: str):
     return _signal_to_response(signal)
 
 
+@router.get("/datasets/approved")
+async def list_approved_datasets(
+    symbol: str | None = None,
+    timeframe: str | None = None,
+):
+    """List registered, approved datasets for the dashboard selector.
+
+    This is discovery only: POST /train still runs the full identity,
+    content-hash, schema, split and approval checks before scheduling.
+    """
+    from services.nexus_ml.dataset_gate import default_training_db
+
+    db_path = default_training_db()
+    if not Path(db_path).is_file():
+        return {
+            "status": "database_missing",
+            "datasets": [],
+            "message": "Training database was not found",
+        }
+
+    try:
+        import duckdb
+
+        con = duckdb.connect(db_path, read_only=True)
+        try:
+            tables = {row[0] for row in con.execute("SHOW TABLES").fetchall()}
+            if "dataset_registry" not in tables:
+                return {
+                    "status": "registry_missing",
+                    "datasets": [],
+                    "message": "dataset_registry is not present in the configured training database",
+                }
+
+            columns = {
+                row[0] for row in con.execute("DESCRIBE dataset_registry").fetchall()
+            }
+            required = {
+                "dataset_id", "symbol", "timeframe", "dataset_status",
+                "dataset_row_count", "dataset_min_ts", "dataset_max_ts",
+                "approved_by", "approved_at",
+            }
+            missing = sorted(required - columns)
+            if missing:
+                return {
+                    "status": "registry_schema_incompatible",
+                    "datasets": [],
+                    "message": f"dataset_registry is missing required columns: {missing}",
+                }
+
+            clauses = ["dataset_status = 'approved'",
+                       "approved_by IS NOT NULL", "approved_at IS NOT NULL"]
+            params: list[str] = []
+            if symbol:
+                clauses.append("upper(symbol) = upper(?)")
+                params.append(symbol.strip())
+            if timeframe:
+                clauses.append("upper(timeframe) = upper(?)")
+                params.append(timeframe.strip())
+
+            rows = con.execute(
+                "SELECT dataset_id, symbol, timeframe, dataset_row_count, "
+                "dataset_min_ts, dataset_max_ts, approved_by, approved_at "
+                "FROM dataset_registry WHERE " + " AND ".join(clauses) +
+                " ORDER BY approved_at DESC LIMIT 100",
+                params,
+            ).fetchall()
+            datasets = [
+                {
+                    "dataset_id": row[0],
+                    "symbol": row[1],
+                    "timeframe": row[2],
+                    "dataset_row_count": int(row[3]),
+                    "dataset_min_ts": str(row[4]),
+                    "dataset_max_ts": str(row[5]),
+                    "approved_by": row[6],
+                    "approved_at": str(row[7]),
+                }
+                for row in rows
+            ]
+            return {"status": "ok", "datasets": datasets}
+        finally:
+            con.close()
+    except Exception as exc:
+        logger.exception("approved dataset discovery failed")
+        raise HTTPException(500, "Could not read approved dataset registry") from exc
+
+
 @router.post("/train", response_model=TrainResponse)
 async def train_traders(req: TrainRequest, background_tasks: BackgroundTasks):
     """P0: التحقق المتزامن قبل أي جدولة أو استجابة «started»."""
