@@ -35,10 +35,18 @@ def future_return(prev_close: float, next_close: float) -> float:
 
 
 def future_label(prev_close: float, next_close: float, cost: float = 0.0) -> int:
-    """صعود صافٍ بعد تكلفة round-trip بوحدات السعر؛ التعادل/الحركة دون التكلفة = 0."""
+    """اتجاه بعد التكلفة: 1 صعود صافٍ، 0 هبوط صافٍ، -1 منطقة حياد تُستبعد.
+
+    عندما cost=0 نحافظ على عقد ق19.7 القديم (التساوي = 0).
+    """
     if not math.isfinite(float(cost)) or cost < 0:
         raise ValueError("cost يجب أن تكون قيمة منتهية وغير سالبة")
-    return 1 if (next_close - prev_close) > cost else 0
+    move = next_close - prev_close
+    if move > cost:
+        return 1
+    if move < -cost:
+        return 0
+    return 0 if cost == 0 else -1
 
 
 def future_timestamp_ok(timestamp: datetime | str, future_ts: datetime | str) -> bool:

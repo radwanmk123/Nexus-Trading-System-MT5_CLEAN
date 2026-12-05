@@ -51,10 +51,13 @@ def test_future_label_direction():
     assert future_label(100.0, 100.0) == 0  # تساوي = 0 (لا صعود)
 
 
-def test_future_label_applies_round_trip_cost_once():
-    assert future_label(100.0, 100.29, cost=0.30) == 0
-    assert future_label(100.0, 100.30, cost=0.30) == 0
+def test_future_label_applies_round_trip_cost_and_excludes_neutral_zone():
+    assert future_label(100.0, 100.29, cost=0.30) == -1
+    assert future_label(100.0, 100.30, cost=0.30) == -1
     assert future_label(100.0, 100.31, cost=0.30) == 1
+    assert future_label(100.0, 99.69, cost=0.30) == 0
+    assert future_label(100.0, 99.70, cost=0.30) == -1
+    assert future_label(100.0, 99.71, cost=0.30) == -1
 
 
 def test_future_label_rejects_invalid_cost():
