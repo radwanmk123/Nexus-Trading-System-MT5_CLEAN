@@ -16,6 +16,8 @@ from typing import Any
 
 import numpy as np
 
+from shared import runtime_settings
+
 logger = logging.getLogger(__name__)
 
 
@@ -136,7 +138,8 @@ class TradingModeConfig:
 
 
 def get_mode_config(mode: TradingMode) -> TradingModeConfig:
-    """Get the complete configuration for a trading mode."""
+    """Get mode-specific strategy settings with risk budgets from runtime policy."""
+    risk_policy = runtime_settings.get_cached()
     if mode == TradingMode.SCALPING:
         return TradingModeConfig(
             mode=TradingMode.SCALPING,
@@ -191,11 +194,11 @@ def get_mode_config(mode: TradingMode) -> TradingModeConfig:
             bt_trailing_trigger_rr=1.2,
             bt_trailing_offset_pips=5.0,
             # Risk
-            risk_per_trade=0.01,       # 1% per trade (tighter for scalping)
-            max_daily_trades=20,
-            max_open_positions=3,
-            max_daily_loss_pct=0.03,   # 3% daily max loss
-            max_weekly_dd_pct=0.06,    # 6% weekly max DD
+            risk_per_trade=float(risk_policy["risk_per_trade_pct"]) / 100.0,
+            max_daily_trades=int(risk_policy["max_daily_trades"]),
+            max_open_positions=int(risk_policy["max_open_positions"]),
+            max_daily_loss_pct=float(risk_policy["max_daily_loss_pct"]) / 100.0,
+            max_weekly_dd_pct=float(risk_policy["max_weekly_dd_pct"]) / 100.0,
             min_rr_ratio=2.0,          # require TP >= 2× SL for viable expectancy
             # Spread
             pre_signal_spread_filter=True,
@@ -234,11 +237,11 @@ def get_mode_config(mode: TradingMode) -> TradingModeConfig:
             bt_trailing_trigger_rr=1.5,
             bt_trailing_offset_pips=10.0,
             # Risk
-            risk_per_trade=0.02,       # 2% per trade
-            max_daily_trades=10,
-            max_open_positions=3,
-            max_daily_loss_pct=0.05,
-            max_weekly_dd_pct=0.08,
+            risk_per_trade=float(risk_policy["risk_per_trade_pct"]) / 100.0,
+            max_daily_trades=int(risk_policy["max_daily_trades"]),
+            max_open_positions=int(risk_policy["max_open_positions"]),
+            max_daily_loss_pct=float(risk_policy["max_daily_loss_pct"]) / 100.0,
+            max_weekly_dd_pct=float(risk_policy["max_weekly_dd_pct"]) / 100.0,
             min_rr_ratio=1.5,
             # Spread
             pre_signal_spread_filter=True,
