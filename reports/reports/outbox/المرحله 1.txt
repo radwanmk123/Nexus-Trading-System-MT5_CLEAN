@@ -1,0 +1,153 @@
+Microsoft Windows [Version 10.0.19045.6466]
+(c) Microsoft Corporation. All rights reserved.
+
+C:\WINDOWS\system32>cd /d D:\Nexus-Trading-System-MT5_CLEAN
+
+D:\Nexus-Trading-System-MT5_CLEAN>git pull origin main
+remote: Enumerating objects: 38, done.
+remote: Counting objects: 100% (38/38), done.
+remote: Compressing objects: 100% (2/2), done.
+remote: Total 20 (delta 18), reused 20 (delta 18), pack-reused 0 (from 0)
+Unpacking objects: 100% (20/20), 16.80 KiB | 4.00 KiB/s, done.
+From https://github.com/radwanmk123/Nexus-Trading-System-MT5_CLEAN
+ * branch            main       -> FETCH_HEAD
+   6d1c5c0..90d163b  main       -> origin/main
+Updating 6d1c5c0..90d163b
+Fast-forward
+ docs/AUDIT_1DOCX_VS_REPO.md               |  56 +++++
+ scripts/build_training_dataset.py         | 164 +++++++++++++-
+ services/nexus_features/cross_asset.py    |  48 ++++
+ services/nexus_ml/main.py                 |  59 ++++-
+ services/nexus_ml/models/lstm_sequence.py |  70 +++++-
+ services/nexus_ml/traders/dl_trader.py    |  33 ++-
+ tests/test_backtest/test_feature_mode.py  |  13 +-
+ tests/test_ml/test_phase1_leakage.py      | 359 ++++++++++++++++++++++++++++++
+ 8 files changed, 775 insertions(+), 27 deletions(-)
+ create mode 100644 tests/test_ml/test_phase1_leakage.py
+
+D:\Nexus-Trading-System-MT5_CLEAN>git pull origin main
+From https://github.com/radwanmk123/Nexus-Trading-System-MT5_CLEAN
+ * branch            main       -> FETCH_HEAD
+Already up to date.
+
+D:\Nexus-Trading-System-MT5_CLEAN>git log --oneline -2
+90d163b (HEAD -> main, origin/main, origin/HEAD) المرحلة 1: إصلاحات التسرب وأمانة القياس (5 بنود)
+6d1c5c0 إصلاح التدريب: توحيد مسار قاعدة البيانات + Early Stopping حقيقي + مقاييس خارج العينة + عقد إصدارات
+
+D:\Nexus-Trading-System-MT5_CLEAN>python -m pytest tests/test_ml/test_phase1_leakage.py -v
+================================================= test session starts =================================================
+platform win32 -- Python 3.14.4, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\rd66\AppData\Local\Python\pythoncore-3.14-64\python.exe
+cachedir: .pytest_cache
+rootdir: D:\Nexus-Trading-System-MT5_CLEAN
+plugins: anyio-4.13.0, langsmith-0.12.6, asyncio-1.4.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 23 items
+
+tests/test_ml/test_phase1_leakage.py::TestScalerContract::test_checkpoint_without_scaler_is_rejected PASSED      [  4%]
+tests/test_ml/test_phase1_leakage.py::TestScalerContract::test_checkpoint_without_scaler_can_be_forced_for_comparison PASSED [  8%]
+tests/test_ml/test_phase1_leakage.py::TestScalerContract::test_scale_refuses_to_run_without_fitted_scaler PASSED [ 13%]
+tests/test_ml/test_phase1_leakage.py::TestScalerContract::test_saved_checkpoint_round_trips_scaler PASSED        [ 17%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_consecutive_bar_is_one PASSED                       [ 21%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_gap_is_counted_not_hidden PASSED                    [ 26%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_weekend_gap_on_h1 PASSED                            [ 30%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[M1-1] PASSED     [ 34%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[M5-5] PASSED     [ 39%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[M15-15] PASSED   [ 43%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[M30-30] PASSED   [ 47%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[H1-60] PASSED    [ 52%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[H4-240] PASSED   [ 56%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[D1-1440] PASSED  [ 60%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_missing_timestamp_falls_back_safely PASSED          [ 65%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_epoch_milliseconds_are_understood PASSED            [ 69%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_unknown_timeframe_does_not_crash PASSED             [ 73%]
+tests/test_ml/test_phase1_leakage.py::TestDLSplitGap::test_source_declares_gap_at_split_boundary PASSED          [ 78%]
+tests/test_ml/test_phase1_leakage.py::TestDLSplitGap::test_train_and_val_windows_do_not_overlap PASSED           [ 82%]
+tests/test_ml/test_phase1_leakage.py::TestLSTMNoInternalVal::test_internal_validation_is_disabled_even_when_requested PASSED [ 86%]
+tests/test_ml/test_phase1_leakage.py::TestCrossAssetHistory::test_alignment_is_backward_only PASSED              [ 91%]
+tests/test_ml/test_phase1_leakage.py::TestCrossAssetHistory::test_missing_series_is_reported_not_silent PASSED   [ 95%]
+tests/test_ml/test_phase1_leakage.py::TestCrossAssetHistory::test_real_series_produces_non_zero_features PASSED  [100%]
+
+================================================== warnings summary ===================================================
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_consecutive_bar_is_one
+tests/test_ml/test_phase1_leakage.py::TestCrossAssetHistory::test_alignment_is_backward_only
+  C:\Users\rd66\AppData\Local\Python\pythoncore-3.14-64\Lib\site-packages\_pytest\fixtures.py:1313: PytestRemovedIn10Warning: Class-scoped fixture defined as instance method is deprecated.
+  Instance attributes set in this fixture will NOT be visible to test methods,
+  as each test gets a new instance while the fixture runs only once per class.
+  Use @classmethod decorator and set attributes on cls instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#class-scoped-fixture-as-instance-method
+    fixturefunc = resolve_fixture_function(fixturedef, request)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+===================================== 23 passed, 2 warnings in 188.49s (0:03:08) ======================================
+
+D:\Nexus-Trading-System-MT5_CLEAN>
+D:\Nexus-Trading-System-MT5_CLEAN>python -m pytest tests/test_ml/test_phase1_leakage.py -v
+================================================= test session starts =================================================
+platform win32 -- Python 3.14.4, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\rd66\AppData\Local\Python\pythoncore-3.14-64\python.exe
+cachedir: .pytest_cache
+rootdir: D:\Nexus-Trading-System-MT5_CLEAN
+plugins: anyio-4.13.0, langsmith-0.12.6, asyncio-1.4.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collected 23 items
+
+tests/test_ml/test_phase1_leakage.py::TestScalerContract::test_checkpoint_without_scaler_is_rejected PASSED                                                                                   [  4%]
+tests/test_ml/test_phase1_leakage.py::TestScalerContract::test_checkpoint_without_scaler_can_be_forced_for_comparison PASSED                                                                  [  8%]
+tests/test_ml/test_phase1_leakage.py::TestScalerContract::test_scale_refuses_to_run_without_fitted_scaler PASSED                                                                              [ 13%]
+tests/test_ml/test_phase1_leakage.py::TestScalerContract::test_saved_checkpoint_round_trips_scaler PASSED                                                                                     [ 17%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_consecutive_bar_is_one PASSED                       [ 21%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_gap_is_counted_not_hidden PASSED                    [ 26%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_weekend_gap_on_h1 PASSED                            [ 30%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[M1-1] PASSED     [ 34%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[M5-5] PASSED     [ 39%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[M15-15] PASSED   [ 43%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[M30-30] PASSED   [ 47%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[H1-60] PASSED    [ 52%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[H4-240] PASSED   [ 56%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_each_timeframe_uses_its_own_length[D1-1440] PASSED  [ 60%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_missing_timestamp_falls_back_safely PASSED          [ 65%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_epoch_milliseconds_are_understood PASSED            [ 69%]
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_unknown_timeframe_does_not_crash PASSED             [ 73%]
+tests/test_ml/test_phase1_leakage.py::TestDLSplitGap::test_source_declares_gap_at_split_boundary PASSED          [ 78%]
+tests/test_ml/test_phase1_leakage.py::TestDLSplitGap::test_train_and_val_windows_do_not_overlap PASSED           [ 82%]
+tests/test_ml/test_phase1_leakage.py::TestLSTMNoInternalVal::test_internal_validation_is_disabled_even_when_requested PASSED [ 86%]
+tests/test_ml/test_phase1_leakage.py::TestCrossAssetHistory::test_alignment_is_backward_only PASSED              [ 91%]
+tests/test_ml/test_phase1_leakage.py::TestCrossAssetHistory::test_missing_series_is_reported_not_silent PASSED   [ 95%]
+tests/test_ml/test_phase1_leakage.py::TestCrossAssetHistory::test_real_series_produces_non_zero_features PASSED  [100%]
+
+================================================== warnings summary ===================================================
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_consecutive_bar_is_one
+tests/test_ml/test_phase1_leakage.py::TestCrossAssetHistory::test_alignment_is_backward_only
+  C:\Users\rd66\AppData\Local\Python\pythoncore-3.14-64\Lib\site-packages\_pytest\fixtures.py:1313: PytestRemovedIn10Warning: Class-scoped fixture defined as instance method is deprecated.
+  Instance attributes set in this fixture will NOT be visible to test methods,
+  as each test gets a new instance while the fixture runs only once per class.
+  Use @classmethod decorator and set attributes on cls instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#class-scoped-fixture-as-instance-method
+    fixturefunc = resolve_fixture_function(fixturedef, request)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+===================================== 23 passed, 2 warnings in 132.74s (0:02:12) ======================================
+
+D:\Nexus-Trading-System-MT5_CLEAN>python -m pytest tests/test_ml tests/test_shared -q
+................................................................................................................ [ 45%]
+................................................................................................................ [ 91%]
+....................                                                                                             [100%]
+================================================== warnings summary ===================================================
+tests/test_ml/test_no_leakage.py::test_indicators_use_only_past_data
+tests/test_ml/test_no_leakage.py::test_indicators_use_only_past_data
+tests/test_ml/test_training_dataset.py::test_dataset_rebuild_deterministic
+  D:\Nexus-Trading-System-MT5_CLEAN\services\nexus_features\indicators.py:116: DeprecationWarning: ichimoku() returning a (visible, span) tuple is deprecated. The default return becomes a single DataFrame in the next breaking release, and the tuple is removed in the breaking release after that. Pass as_dataframe=True to migrate now; add append_span=True to also get the projected span rows. as_dataframe=False keeps the tuple and silences this warning for now, but it is deprecated too and will be removed with the tuple. The accessor df.ta.ichimoku() already returns a DataFrame and is unaffected.
+    ichi = ta.ichimoku(df["high"], df["low"], df["close"])
+
+tests/test_ml/test_phase1_leakage.py::TestLabelHorizon::test_consecutive_bar_is_one
+tests/test_ml/test_phase1_leakage.py::TestCrossAssetHistory::test_alignment_is_backward_only
+  C:\Users\rd66\AppData\Local\Python\pythoncore-3.14-64\Lib\site-packages\_pytest\fixtures.py:1313: PytestRemovedIn10Warning: Class-scoped fixture defined as instance method is deprecated.
+  Instance attributes set in this fixture will NOT be visible to test methods,
+  as each test gets a new instance while the fixture runs only once per class.
+  Use @classmethod decorator and set attributes on cls instead.
+  See https://docs.pytest.org/en/stable/deprecations.html#class-scoped-fixture-as-instance-method
+    fixturefunc = resolve_fixture_function(fixturedef, request)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+244 passed, 5 warnings in 309.05s (0:05:09)
+
+D:\Nexus-Trading-System-MT5_CLEAN>
