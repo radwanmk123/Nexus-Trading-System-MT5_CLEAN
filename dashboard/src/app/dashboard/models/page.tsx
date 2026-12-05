@@ -84,10 +84,14 @@ const TABS = [
 type TabId = (typeof TABS)[number]['id'];
 
 function MetricCard({ label, value, format = 'number', positive, color }: {
-  label: string; value: number; format?: 'number' | 'pct' | 'ratio' | 'pips';
+  label: string; value: number | null; format?: 'number' | 'pct' | 'ratio' | 'pips';
   positive?: boolean; color?: string;
 }) {
-  const formatted = format === 'pct' ? `${(value * 100).toFixed(1)}%`
+  // F-profit_factor (2026-12-04): profit_factor قد يأتي null من الـ API
+  // (المعنى: نسبة غير معرَّفة — لا خسائر). null.toFixed() يرمي استثناءً
+  // فينهار المكوّن كاملاً في Next.js. نعرض "—" بدل رقم مخترع.
+  const formatted = value === null || value === undefined ? '—'
+    : format === 'pct' ? `${(value * 100).toFixed(1)}%`
     : format === 'ratio' ? value.toFixed(2)
     : format === 'pips' ? `${value.toFixed(1)}`
     : value.toFixed(0);

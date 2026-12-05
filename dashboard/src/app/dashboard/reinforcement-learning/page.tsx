@@ -52,9 +52,17 @@ interface ModelPerformance {
 }
 
 function MetricCard({ label, value, format = 'number', positive }: {
-  label: string; value: number; format?: 'number' | 'pct' | 'ratio'; positive?: boolean;
+  label: string; value: number | null; format?: 'number' | 'pct' | 'ratio'; positive?: boolean;
 }) {
-  const formatted = format === 'pct' ? `${(value * 100).toFixed(1)}%` : format === 'ratio' ? value.toFixed(2) : value.toFixed(4);
+  // F-profit_factor (2026-12-04): profit_factor قد يأتي null من الـ API
+  // (المعنى: نسبة غير معرَّفة — لا خسائر). null.toFixed() يرمي استثناءً
+  // فينهار المكوّن كاملاً في Next.js. نعرض "—" بدل رقم مخترع.
+  const formatted =
+    value === null || value === undefined
+      ? '—'
+      : format === 'pct' ? `${(value * 100).toFixed(1)}%`
+      : format === 'ratio' ? value.toFixed(2)
+      : value.toFixed(4);
   return (
     <div className="flex flex-col gap-1 p-3 rounded-lg bg-bg-card border border-border-primary/20">
       <span className="text-[10px] text-text-muted font-mono uppercase">{label}</span>

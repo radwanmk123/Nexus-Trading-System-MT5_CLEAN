@@ -65,13 +65,18 @@ function MetricCard({
   icon: Icon,
 }: {
   label: string;
-  value: number;
+  value: number | null;
   format?: 'number' | 'pct' | 'pips' | 'ratio';
   positive?: boolean;
   icon?: React.ElementType;
 }) {
+  // F-profit_factor (2026-12-04): profit_factor قد يأتي null من الـ API
+  // (المعنى: نسبة غير معرَّفة — لا خسائر). null.toFixed() يرمي استثناءً
+  // فينهار المكوّن كاملاً في Next.js. نعرض "—" بدل رقم مخترع.
   const formatted =
-    format === 'pct'
+    value === null || value === undefined
+      ? '—'
+      : format === 'pct'
       ? `${(value * 100).toFixed(1)}%`
       : format === 'pips'
       ? `${value.toFixed(1)}`

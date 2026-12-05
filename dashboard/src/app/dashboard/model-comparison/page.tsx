@@ -27,7 +27,7 @@ interface LeaderboardEntry {
   name: string;
   model_type: string;
   win_rate: number;
-  profit_factor: number;
+  profit_factor: number | null;
   sharpe_ratio: number;
   max_drawdown: number;
   total_return: number;
@@ -128,15 +128,19 @@ function MultiEquityChart({ curves }: { curves: Record<string, number[]> }) {
 
 function StatCompare({ label, values, format = 'number', higherIsBetter = true }: {
   label: string;
-  values: { name: string; value: number; type: string }[];
+  values: { name: string; value: number | null; type: string }[];
   format?: 'number' | 'pct' | 'ratio';
   higherIsBetter?: boolean;
 }) {
-  const sorted = [...values].sort((a, b) => higherIsBetter ? b.value - a.value : a.value - b.value);
-  const bestValue = sorted[0]?.value;
+  // F-profit_factor (2026-12-04): null = غير معرَّف، يُرتَّب في الأسفل ولا يُنسَب إليه "الأفضل".
+  const num = (v: number | null) => (v === null || v === undefined ? -Infinity : v);
+  const sorted = [...values].sort((a, b) => higherIsBetter ? num(b.value) - num(a.value) : num(a.value) - num(b.value));
+  const bestValue = sorted[0]?.value ?? null;
 
-  const fmt = (v: number) =>
-    format === 'pct' ? `${(v * 100).toFixed(1)}%` : format === 'ratio' ? v.toFixed(2) : v.toString();
+  const fmt = (v: number | null) =>
+    v === null || v === undefined
+      ? '—'
+      : format === 'pct' ? `${(v * 100).toFixed(1)}%` : format === 'ratio' ? v.toFixed(2) : v.toString();
 
   return (
     <div className="p-2 rounded-lg bg-bg-card/50">
@@ -144,7 +148,7 @@ function StatCompare({ label, values, format = 'number', higherIsBetter = true }
       <div className="space-y-1">
         {sorted.map((item, i) => {
           const color = MODEL_COLORS[item.type] || '#ffffff';
-          const isBest = item.value === bestValue && i === 0;
+          const isBest = bestValue !== null && item.value === bestValue && i === 0;
           return (
             <div key={item.name} className="flex items-center gap-2">
               <span className="h-1.5 w-1.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
@@ -288,8 +292,8 @@ export default function ModelComparisonPage() {
                 <span className={cn('text-[11px] font-mono text-right', entry.win_rate > 0.5 ? 'text-neon-green' : 'text-neon-red')}>
                   {(entry.win_rate * 100).toFixed(1)}%
                 </span>
-                <span className={cn('text-[11px] font-mono text-right', entry.profit_factor > 1 ? 'text-neon-green' : 'text-neon-red')}>
-                  {entry.profit_factor.toFixed(2)}
+                <span className={cn('text-[11px] font-mono text-right', (entry.profit_factor ?? 0) > 1 ? 'text-neon-green' : 'text-neon-red')}>
+                  {entry.profit_factor === null || entry.profit_factor === undefined ? '—' : entry.profit_factor.toFixed(2)}
                 </span>
                 <span className={cn('text-[11px] font-mono text-right font-bold', entry.sharpe_ratio > 0 ? 'text-neon-green' : 'text-neon-red')}>
                   {entry.sharpe_ratio.toFixed(2)}
