@@ -1,0 +1,83 @@
+
+D:\Nexus-Trading-System-MT5_CLEAN>cd /d D:\Nexus-Trading-System-MT5_CLEAN && git pull origin main && .venv\Scripts\python.exe scripts\verify_after_restart.py
+remote: Enumerating objects: 29, done.
+remote: Counting objects: 100% (29/29), done.
+remote: Compressing objects: 100% (12/12), done.
+remote: Total 20 (delta 12), reused 8 (delta 6), pack-reused 0 (from 0)
+Unpacking objects: 100% (20/20), 9.98 KiB | 4.00 KiB/s, done.
+From https://github.com/radwanmk123/Nexus-Trading-System-MT5_CLEAN
+ * branch            main       -> FETCH_HEAD
+   2e71aaa..13ef14a  main       -> origin/main
+Updating 2e71aaa..13ef14a
+Fast-forward
+ reports/reports/outbox/4.txt               |  61 ++++++
+ reports/reports/outbox/5.txt               | 317 +++++++++++++++++++++++++++++
+ services/nexus_ml/traders_api.py           |  43 +++-
+ tests/test_ml/test_best_model_selection.py | 141 +++++++++++++
+ 4 files changed, 559 insertions(+), 3 deletions(-)
+ create mode 100644 reports/reports/outbox/4.txt
+ create mode 100644 reports/reports/outbox/5.txt
+ create mode 100644 tests/test_ml/test_best_model_selection.py
+==============================================================
+  NEXUS - POST-RESTART VERIFICATION
+  SL/TP calibration + profit_factor fixes
+==============================================================
+
+[1/5] Are the three fix commits in your history?
+      HEAD = 13ef14a
+      [OK]   dd3c351  SL/TP calibration + profit_factor undefined
+      [OK]   b418d4a  /comparison zero-pnl crash fix
+      [OK]   dcd5393  dashboard null-profit_factor crash fix
+
+[2/5] nexus-ml listening on 9003?
+      GET /health -> 200
+      [OK]   service is up
+
+[3/5] Are the NEW SL/TP limits live?
+      mode    : scalping
+      session : NEW_YORK
+      sl_range: 100.0-1200.0
+      tp_range: 200.0-2400.0
+      [OK]   new limits are active
+
+[4/5] Does /comparison survive a zero/no-pnl trade? (was 500)
+      GET /api/traders/comparison -> 200
+      [OK]   no crash
+      best_model: GenAI Agents
+      GenAI Agents                   PF=0.0                          WR=0.0     trades=0
+      ML (XGB+LGB)                   PF=undefined (no losing trades) WR=1.0     trades=1
+      Deep Learning (Transformer)    PF=0.0                          WR=0.0     trades=0
+      Reinforcement Learning (PPO)   PF=0.0                          WR=0.0     trades=0
+      note: PF showing 'undefined' is CORRECT, not a bug.
+
+[5/5] Dashboard on 3100?
+      GET / -> None
+      [WARN] no answer on 3100 - Next.js dev may still be compiling, retry in 60s
+
+==============================================================
+  RESULT: ALL CHECKS PASSED
+
+  NOTE: live signals still use OLD SL/TP until you retrain.
+  Next: python scripts\build_dataset.py  then retrain.
+==============================================================
+
+D:\Nexus-Trading-System-MT5_CLEAN>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
