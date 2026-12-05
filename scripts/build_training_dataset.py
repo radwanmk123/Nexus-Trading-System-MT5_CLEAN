@@ -314,8 +314,8 @@ def build_dataset(symbol: str, timeframe: str, db_path: str,
             ambiguous="sl",
         )
     else:
-        # عقد T4: صعود صافٍ فقط إذا تجاوزت الحركة الإجمالية تكلفة round-trip.
-        # آخر h صفوف بلا مستقبل تبقى -1 وتُستبعد أدناه.
+        # عقد T4: الاتجاه الصافي بعد تكلفة round-trip؛ منطقة الحياد تُستبعد
+        # بـlabel=-1، وكذلك آخر h صفوف بلا مستقبل.
         close = feats["close"].to_numpy()
         label = np.full(len(feats), -1, dtype=np.int8)
         label[:-horizon] = [
