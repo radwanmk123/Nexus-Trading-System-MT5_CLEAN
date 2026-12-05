@@ -23,6 +23,8 @@ class ExecutionCost:
     symbol: str
     side: TradeSide
     price_basis: PriceBasis
+    entry_spread_price: float
+    exit_spread_price: float
     spread_price: float
     entry_slippage_price: float
     exit_slippage_price: float
@@ -30,7 +32,9 @@ class ExecutionCost:
     total_round_trip_price: float
     total_round_trip_cash: float
     pnl_currency: str
-    cost_source: str
+    spread_source: str
+    slippage_source: str
+    commission_source: str
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -49,7 +53,9 @@ def calculate_round_trip_cost(
     commission_currency: str,
     pnl_currency: str,
     lot_size: float,
-    cost_source: str,
+    spread_source: str,
+    slippage_source: str,
+    commission_source: str,
 ) -> ExecutionCost:
     """Normalize observed spread, adverse slippage and commission.
 
@@ -94,13 +100,24 @@ def calculate_round_trip_cost(
         raise ValueError("lot_size must be > 0")
     if not commission_currency or not pnl_currency:
         raise ValueError("commission_currency and pnl_currency are required")
+    if pnl_currency.upper() != "USD":
+        raise ValueError(
+            "current AssetSpec pip_value_per_lot is denominated in USD; "
+            "non-USD PnL requires an explicit symbol/currency conversion spec"
+        )
     if commission_currency.upper() != pnl_currency.upper():
         raise ValueError(
             "commission currency differs from PnL currency; "
             "convert commission upstream with a timestamp-aligned FX rate"
         )
-    if not isinstance(cost_source, str) or not cost_source.strip():
-        raise ValueError("cost_source is required for auditability")
+    sources = {
+        "spread_source": spread_source,
+        "slippage_source": slippage_source,
+        "commission_source": commission_source,
+    }
+    for name, source in sources.items():
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError(f"{name} is required for auditability")
 
     spec = get_asset_spec(symbol)
     pip_size = float(spec.pip_size)
@@ -143,6 +160,8 @@ def calculate_round_trip_cost(
         symbol=spec.symbol,
         side=side_u,  # type: ignore[arg-type]
         price_basis=basis,  # type: ignore[arg-type]
+        entry_spread_price=float(entry_spread_price),
+        exit_spread_price=float(exit_spread_price),
         spread_price=spread_cost,
         entry_slippage_price=entry_slippage,
         exit_slippage_price=exit_slippage,
@@ -150,7 +169,9 @@ def calculate_round_trip_cost(
         total_round_trip_price=total_price,
         total_round_trip_cash=total_cash,
         pnl_currency=pnl_currency.upper(),
-        cost_source=cost_source.strip(),
+        spread_source=spread_source.strip(),
+        slippage_source=slippage_source.strip(),
+        commission_source=commission_source.strip(),
     )
 
 
