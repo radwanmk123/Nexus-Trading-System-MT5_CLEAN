@@ -431,13 +431,52 @@ def economic_features(db_path: str, timestamps: pd.Series) -> pd.DataFrame:
     return out
 
 
-def store_dataset(db_path: str, dataset_id: str, fhash: str, data_source: str,
-                  data: pd.DataFrame, feature_names: list[str],
-                  horizon_bars: int = LABEL_HORIZONS_BARS["live_history"]) -> dict:
+def prepare_dataset_splits(data: pd.DataFrame, horizon_bars: int) -> pd.DataFrame:
+    """Assign chronological splits and purge horizon rows at train/val edges.
+
+    Labels on the final H rows of train/validation otherwise consume future
+    candles from the next split. Those rows are excluded from the stored
+    dataset; the test tail remains evaluable using its subsequent raw candles.
+    """
+    if horizon_bars < 1:
+        raise ValueError("horizon_bars must be >= 1")
     n = len(data)
     n_train = int(n * SPLIT_RATIOS[0])
     n_val = int(n * SPLIT_RATIOS[1])
-    splits = (["train"] * n_train + ["val"] * n_val + ["test"] * (n - n_train - n_val))
+    train_end = n_train
+    val_end = n_train + n_val
+    if n_train <= horizon_bars or n_val <= horizon_bars or val_end >= n:
+        raise ValueError(
+            f"dataset too short for {horizon_bars}-bar embargo: "
+            f"train={n_train}, val={n_val}, test={n-val_end}"
+        )
+
+    keep = np.ones(n, dtype=bool)
+    keep[train_end - horizon_bars:train_end] = False
+    keep[val_end - horizon_bars:val_end] = False
+
+    original_positions = np.arange(n)[keep]
+    split = np.where(
+        original_positions < train_end,
+        "train",
+        np.where(original_positions < val_end, "val", "test"),
+    )
+    prepared = data.iloc[original_positions].copy().reset_index(drop=True)
+    prepared["split"] = split.tolist()
+    return prepared
+
+
+def store_dataset(db_path: str, dataset_id: str, fhash: str, data_source: str,
+                  data: pd.DataFrame, feature_names: list[str],
+                  horizon_bars: int = LABEL_HORIZONS_BARS["live_history"]) -> dict:
+    if horizon_bars < 1:
+        raise ValueError("horizon_bars must be >= 1")
+    if "split" not in data.columns:
+        data = prepare_dataset_splits(data, horizon_bars)
+    splits = data["split"].astype(str).tolist()
+    if set(splits) != {"train", "val", "test"}:
+        raise ValueError(f"invalid or empty dataset splits: {sorted(set(splits))}")
+    n = len(data)
 
     con = duckdb.connect(db_path)
     con.execute(
@@ -574,6 +613,9 @@ def main() -> None:
                          horizon, args.label_mode, args.tp_atr, args.sl_atr, args.cost,
                          with_spread=args.with_spread, with_economic=args.with_economic,
                          source_db=args.source_db)
+    # Purge the final H labelled rows of train and validation before identity
+    # calculation, so stored split bounds and dataset_id describe actual rows.
+    data = prepare_dataset_splits(data, horizon)
 
     dist = label_distribution(data["label"].to_numpy())
     assert_class_minimum(data["label"].to_numpy())

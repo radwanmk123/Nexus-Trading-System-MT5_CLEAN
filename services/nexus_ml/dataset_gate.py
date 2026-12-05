@@ -497,6 +497,43 @@ def require_approved_dataset(
                     field=f"split_bounds.{split_name}", expected=(str(lo), str(hi), ">0"),
                     actual=(str(got_lo), str(got_hi), count), dataset_id=dataset_id,
                 )
+
+        # Purge/embargo is mandatory: every train/val label's complete future
+        # window must remain inside that same split. Require at least H omitted
+        # bars between the final stored row of one split and the next split.
+        horizon = int(reg["horizon_bars"])
+        interval_diffs = []
+        split_edges = {}
+        for split_name in ("train", "val", "test"):
+            split_rows = con.execute(
+                "SELECT timestamp FROM training_dataset WHERE dataset_id=? AND split=? ORDER BY timestamp",
+                [dataset_id, split_name],
+            ).fetchall()
+            split_ts = np.asarray([r[0] for r in split_rows], dtype="datetime64[ns]")
+            if len(split_ts) > 1:
+                diffs = np.diff(split_ts).astype("timedelta64[ns]").astype(np.int64)
+                interval_diffs.extend(diffs[diffs > 0].tolist())
+            split_edges[split_name] = (split_ts[0], split_ts[-1])
+        if not interval_diffs:
+            raise DatasetIdentityError(
+                field="split_embargo", expected=f">={horizon} purged bars",
+                actual="cannot determine bar interval", dataset_id=dataset_id,
+            )
+        bar_interval_ns = int(np.median(np.asarray(interval_diffs, dtype=np.int64)))
+        for left, right in (("train", "val"), ("val", "test")):
+            gap_ns = int(
+                (split_edges[right][0] - split_edges[left][1])
+                .astype("timedelta64[ns]").astype(np.int64)
+            )
+            gap_bars = gap_ns / max(bar_interval_ns, 1)
+            if gap_bars < horizon + 1:
+                raise DatasetIdentityError(
+                    field=f"split_embargo.{left}_{right}",
+                    expected=f"gap >= {horizon + 1} bar intervals",
+                    actual=f"{gap_bars:.2f} intervals",
+                    dataset_id=dataset_id,
+                )
+
         if sum(v[2] for v in actual_splits.values()) != int(reg["dataset_row_count"]):
             raise DatasetIdentityError(
                 field="split_row_sum", expected=int(reg["dataset_row_count"]),

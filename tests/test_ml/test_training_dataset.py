@@ -23,6 +23,7 @@ if sys_path not in __import__("sys").path:
 from scripts.build_training_dataset import (  # noqa: E402
     SCHEMA_VERSION,
     build_dataset,
+    prepare_dataset_splits,
     dataset_id_for,
     feature_schema_hash,
     load_candles,
@@ -71,9 +72,8 @@ def test_dataset_rebuild_deterministic(tmp_path):
     db = tmp_path / "t6.duckdb"
     _write_ohlcv(db, _synthetic_candles())
 
-    data = build_dataset("XAUUSD", "M5", str(db), FEATURES,
-                         horizon=1)  # قراءة عبر دالة البناء نفسها تعيد القراءة
-    # قراءة مباشرة للبناء مرة ثانية (عبر نفس الدالة) — لا حاجة لتخزين هنا
+    data = build_dataset("XAUUSD", "M5", str(db), FEATURES, horizon=5)
+    data = prepare_dataset_splits(data, horizon_bars=5)
 
     fhash = feature_schema_hash("XAUUSD", FEATURES)
     ts_min = str(data["timestamp"].iloc[0])
@@ -88,10 +88,9 @@ def test_dataset_rebuild_deterministic(tmp_path):
     stored = store_dataset(str(db), ds1, fhash, "test", data, FEATURES, horizon_bars=5)
     total = stored["train"] + stored["val"] + stored["test"]
     assert total == len(data)
-    # 70/15/15 (±1 لكل قسم بسبب التقريب)
-    n = len(data)
-    assert abs(stored["train"] - int(n * 0.70)) <= 1
-    assert abs(stored["val"] - int(n * 0.15)) <= 1
+    assert stored["train"] == int((len(data) + 10) * 0.70) - 5
+    assert stored["val"] == int((len(data) + 10) * 0.15) - 5
+    assert stored["test"] == len(data) - stored["train"] - stored["val"]
 
     con = duckdb.connect(str(db), read_only=True)
     rows = con.execute(
@@ -101,6 +100,10 @@ def test_dataset_rebuild_deterministic(tmp_path):
     assert len(rows) == n
     assert {r[2] for r in rows} == {5}
     splits_seen = [r[0] for r in rows]
+    by_split = {name: [r[1] for r in rows if r[0] == name]
+                for name in ("train", "val", "test")}
+    assert by_split["val"][0] - by_split["train"][-1] >= pd.Timedelta(minutes=30)
+    assert by_split["test"][0] - by_split["val"][-1] >= pd.Timedelta(minutes=30)
     # النوافذ لا تعبر الحدود: train ثم val ثم test ككتل متتالية
     boundaries = "".join(s[0] for s in splits_seen)
     assert boundaries == "t" * stored["train"] + "v" * stored["val"] + "t" * stored["test"]
