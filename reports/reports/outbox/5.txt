@@ -1,0 +1,317 @@
+Microsoft Windows [Version 10.0.19045.6466]
+(c) Microsoft Corporation. All rights reserved.
+
+C:\WINDOWS\system32>cd /d "D:\Nexus-Trading-System-MT5_CLEAN" && powershell -NoProfile -Command "$code = @'
+The string is missing the terminator: '@.
+    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException
+    + FullyQualifiedErrorId : TerminatorExpectedAtEndOfString
+
+
+D:\Nexus-Trading-System-MT5_CLEAN>import http.server, os, urllib.parse
+'import' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>from html import escape
+'from' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>
+D:\Nexus-Trading-System-MT5_CLEAN>class RWHandler(http.server.SimpleHTTPRequestHandler):
+'class' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>    def do_GET(self):
+'def' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>        p = self.translate_path(self.path)
+'p' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+'q' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>        if os.path.isfile(p) and 'edit' in q:
+and was unexpected at this time.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            with open(p, 'r', encoding='utf-8', errors='replace') as f: txt = f.read()
+'with' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            html = f'<html><body dir=ltr><h3>Edit: {escape(os.path.basename(p))}</h3><form method=POST><textarea name=content style=\"width:100%;height:75vh\">{escape(txt)}</textarea><br><button type=submit>Save</button></form></body></html>'
+< was unexpected at this time.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.end_headers(); self.wfile.write(html.encode())
+'self.send_response' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            return
+'return' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>        if os.path.isdir(p):
+The syntax of the command is incorrect.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            items = sorted(os.listdir(p))
+'items' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            rows = ''.join(f'<li><a href=\"{urllib.parse.quote(i)}\">{escape(i)}</a>' + ('' if os.path.isdir(os.path.join(p,i)) else f' - [<a href=\"{urllib.parse.quote(i)}?edit=1\">Edit</a>]') + '</li>' for i in items)
+< was unexpected at this time.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            html = f'<html><body><h3>{escape(self.path)}</h3><form method=POST enctype=multipart/form-data><input type=file name=file><button type=submit>Upload</button></form><ul>{rows}</ul></body></html>'
+< was unexpected at this time.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.end_headers(); self.wfile.write(html.encode())
+'self.send_response' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            return
+'return' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>        super().do_GET()
+'super' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>    def do_POST(self):
+'def' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>        p = self.translate_path(self.path)
+'p' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>        cl = int(self.headers.get('Content-Length', 0))
+'cl' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>        body = self.rfile.read(cl)
+'body' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>        ct = self.headers.get('Content-Type', '')
+'ct' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>        if 'multipart/form-data' in ct and os.path.isdir(p):
+in was unexpected at this time.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            b = ('--' + ct.split('boundary=')[1]).encode()
+'b' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            for part in body.split(b):
+part was unexpected at this time.
+
+D:\Nexus-Trading-System-MT5_CLEAN>                if b'filename=\"' in part:
+=\"' in part: was unexpected at this time.
+
+D:\Nexus-Trading-System-MT5_CLEAN>                    fn = os.path.basename(part.split(b'filename=\"')[1].split(b'\"')[0].decode('utf-8','replace'))
+'fn' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>                    if fn: open(os.path.join(p, fn), 'wb').write(part.split(b'\r\n\r\n', 1)[1].rsplit(b'\r\n', 1)[0])
+open(os.path.join(p was unexpected at this time.
+
+D:\Nexus-Trading-System-MT5_CLEAN>        elif os.path.isfile(p):
+'elif' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            data = urllib.parse.parse_qs(body.decode('utf-8','replace')).get('content', [''])[0]
+'data' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>            open(p, 'w', encoding='utf-8', newline='').write(data)
+'open' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>        self.send_response(303); self.send_header('Location', self.path.split('?')[0]); self.end_headers()
+'self.send_response' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>
+D:\Nexus-Trading-System-MT5_CLEAN>http.server.ThreadingHTTPServer(('', 8080), RWHandler).serve_forever()
+'http.server.ThreadingHTTPServer' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>'@; Set-Content -Path \"$env:TEMP\rw_srv.py\" -Value $code -Encoding UTF8" && start "RW-Share" cmd /k "python \"%TEMP%\rw_srv.py\"" && cloudflared tunnel --url http://localhost:8080
+''@' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>Microsoft Windows [Version 10.0.19045.6466]
+'Microsoft' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>(c) Microsoft Corporation. All rights reserved.
+Microsoft was unexpected at this time.
+
+D:\Nexus-Trading-System-MT5_CLEAN>
+D:\Nexus-Trading-System-MT5_CLEAN>C:\WINDOWS\system32>(
+'C:\WINDOWS\system32' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo import http.server, os, urllib.parse, html
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo class H^(http.server.SimpleHTTPRequestHandler^):
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo     def do_GET^(self^):
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo         p = self.translate_path^(self.path^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo         q = urllib.parse.parse_qs^(urllib.parse.urlparse^(self.path^).query^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo         if os.path.isfile^(p^) and 'edit' in q:
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo             txt = html.escape^(open^(p, 'r', encoding='utf-8', errors='replace'^).read^(^)^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo             name = html.escape^(os.path.basename^(p^)^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo             page = f"^<html^>^<body dir=ltr^>^<h3^>Edit: {name}^</h3^>^<form method=POST^>^<textarea name=content style='width:100%%;height:75vh'^>{txt}^</textarea^>^<br^>^<button type=submit^>Save^</button^>^</form^>^</body^>^</html^>"
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo             self.send_response^(200^); self.send_header^('Content-Type','text/html; charset=utf-8'^); self.end_headers^(^); self.wfile.write^(page.encode^('utf-8'^)^); return
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo         if os.path.isdir^(p^):
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo             rows = []
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo             for i in sorted^(os.listdir^(p^)^):
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo                 u = urllib.parse.quote^(i^); n = html.escape^(i^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo                 if os.path.isdir^(os.path.join^(p,i^)^): rows.append^(f"^<li^>^<a href='{u}/'^>{n}/^</a^>^</li^>"^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo                 else: rows.append^(f"^<li^>^<a href='{u}'^>{n}^</a^> - [^<a href='{u}?edit=1'^>Edit^</a^>]^</li^>"^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo             page = f"^<html^>^<body dir=ltr^>^<h3^>{html.escape^(self.path^)}^</h3^>^<form method=POST enctype='multipart/form-data'^>^<input type=file name=file^>^<button type=submit^>Upload^</button^>^</form^>^<ul^>{''.join^(rows^)}^</ul^>^</body^>^</html^>"
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo             self.send_response^(200^); self.send_header^('Content-Type','text/html; charset=utf-8'^); self.end_headers^(^); self.wfile.write^(page.encode^('utf-8'^)^); return
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo         super^(^).do_GET^(^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo     def do_POST^(self^):
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo         p = self.translate_path^(self.path^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo         raw = self.rfile.read^(int^(self.headers.get^('Content-Length',0^)^)^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo         ct = self.headers.get^('Content-Type',''^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo         if 'multipart/form-data' in ct and os.path.isdir^(p^):
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo             b = ^('--' + ct.split^('boundary='^)[1].split^(';'^)[0].strip^(^)^).encode^('latin1'^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo             for part in raw.split^(b^):
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo                 if b'filename="' in part:
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo                     fn = os.path.basename^(part.split^(b'filename="'^)[1].split^(b'"'^)[0].decode^('utf-8','replace'^)^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo                     if fn and b'\r\n\r\n' in part:
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo                         open^(os.path.join^(p,fn^),'wb'^).write^(part.split^(b'\r\n\r\n',1^)[1].rsplit^(b'\r\n',1^)[0]^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo         elif os.path.isfile^(p^):
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo             txt = urllib.parse.parse_qs^(raw.decode^('utf-8','replace'^)^).get^('content',['']^)[0]
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo             open^(p,'w',encoding='utf-8',newline=''^).write^(txt^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo         self.send_response^(303^); self.send_header^('Location',self.path.split^('?'^)[0]^); self.end_headers^(^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? echo http.server.ThreadingHTTPServer^(^('127.0.0.1',8080^),H^).serve_forever^(^)
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>More? ) > "%TEMP%\rw_srv.py"
+'More?' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>
+D:\Nexus-Trading-System-MT5_CLEAN>C:\WINDOWS\system32>cd /d "D:\Nexus-Trading-System-MT5_CLEAN" && start "RW-Share" cmd /k "python \"%TEMP%\rw_srv.py\"" && cloudflared tunnel --url http://localhost:8080
+'C:\WINDOWS\system32' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>2026-12-05T17:46:35Z INF Thank you for trying Cloudflare Tunnel. Doing so, without a Cloudflare account, is a quick way to experiment and try it out. However, be aware that these account-less Tunnels have no uptime guarantee, are subject to the Cloudflare Online Services Terms of Use (https://www.cloudflare.com/website-terms/), and Cloudflare reserves the right to investigate your use of Tunnels for violations of such terms. If you intend to use Tunnels in production you should use a pre-created named tunnel by following: https://developers.cloudflare.com/cloudflare-one/connections/connect-apps
+The filename, directory name, or volume label syntax is incorrect.
+
+D:\Nexus-Trading-System-MT5_CLEAN>2026-12-05T17:46:35Z INF Requesting new quick Tunnel on trycloudflare.com...
+The filename, directory name, or volume label syntax is incorrect.
+
+D:\Nexus-Trading-System-MT5_CLEAN>failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": context deadline exceeded (Client.Timeout exceeded while awaiting headers)
+'failed' is not recognized as an internal or external command,
+operable program or batch file.
+
+D:\Nexus-Trading-System-MT5_CLEAN>
+D:\Nexus-Trading-System-MT5_CLEAN>D:\Nexus-Trading-System-MT5_CLEAN>
+The syntax of the command is incorrect.
+D:\Nexus-Trading-System-MT5_CLEAN>
