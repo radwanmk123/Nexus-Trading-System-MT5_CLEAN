@@ -2011,8 +2011,8 @@ async def _run_training(
                     model_type, len(X_tr), len(X_val), len(X_te),
                 )
                 if model_type in ("hmm", "lstm"):
-                    # نماذج مساعدة: بوابة same dataset + تقييم زمني منفصل،
-                    # تُحفظ في مخزن الاستدلال نفسه (وليس traders/).
+                    # نماذج مساعدة: تُدرَّب على train فقط وتُحفظ كمرشحين
+                    # pending؛ لا ترقية قبل تقييم اقتصادي مستقل.
                     metrics = await asyncio.to_thread(
                         _train_aux_model_sync,
                         model_type, X_tr, y_tr, ohlcv_tr, feature_names, default_symbol,
@@ -2178,8 +2178,8 @@ def _train_and_backtest_sync(
 
     # ── Champion Gate (2026-12-04) ────────────────────────────────────────
     # سابقاً: trader.save() يُستدعى مرتين (قبل وبعد الباكتيست) فيستبدل النموذج
-    # العامل مهما كانت نتيجته. الآن: المرشّح يُكتب في challenger/ ، ثم يُقاس
-    # على test split، ولا يُرقّى إلى الإنتاج إلا إذا اجتاز بوابة الجودة.
+    # العامل مهما كانت نتيجته. الآن: المرشّح يُكتب في challenger/، ويُحكم
+    # عليه من validation فقط؛ test يبقى خارج قرار الترقية.
     from services.nexus_ml.champion_gate import challenger_path_for, promote_if_better
 
     production_path = trader._default_path()  # noqa: SLF001 — مسار الحفظ المعتمد
