@@ -54,6 +54,10 @@ from .base_trader import (
 
 logger = logging.getLogger(__name__)
 
+
+class FeatureContractError(RuntimeError):
+    """انتهاك عقد الميزات بين التدريب والخدمة (F1912/F1914)."""
+
 try:
     import xgboost as xgb
 
@@ -233,6 +237,68 @@ class MLTrader(BaseModelTrader):
 
     # ── Prediction ───────────────────────────────────────────────────────
 
+    # ── Feature alignment contract (F1912/F1914, 2026-12-04) ──────────────
+    #
+    # الخلل الذي كشفه التشغيل الحي:
+    #   features_used=42 في الإشارة، بينما النموذج مدرَّب على 40 ميزة.
+    #   السبب: عند غياب ``_feature_names`` كان الكود يستخدم
+    #   ``list(features.values())`` — أي **ترتيب قاموس الوارد**، وهو ليس
+    #   ترتيب أعمدة التدريب بالضرورة. xgboost لا يتحقق من الأسماء، فتمر
+    #   المصفوفة بصمت ويحدث تنبؤ على ميزات مُبدَّلة المواضع.
+    #
+    # النتيجة: تنبؤات تبدو سليمة (ثقة 0.68) ومبنية على ميزات خاطئة —
+    # أسوأ أنواع الأعطال لأنه لا يفشل.
+
+    def _expected_width(self) -> int | None:
+        """عدد الميزات المتوقع من النموذج المُدرَّب إن أمكن معرفته."""
+        model = getattr(self, "_dir_model", None)
+        if model is None:
+            return None
+        try:
+            booster = model.get_booster()
+            n = booster.num_features()
+            return int(n) if n else None
+        except Exception:
+            pass
+        n_in = getattr(model, "n_features_in_", None)
+        return int(n_in) if n_in else None
+
+    def _assert_feature_width(self, width: int) -> None:
+        """يرفض مصفوفة بعرض مخالف لعرض التدريب — بدل تمريرها بصمت."""
+        expected = self._expected_width()
+        if expected is None:
+            return
+        if int(width) != expected:
+            raise FeatureContractError(
+                f"FEATURE_WIDTH_MISMATCH: النموذج دُرِّب على {expected} ميزة "
+                f"لكن وصل {width}. التنبؤ بمصفوفة بعرض مختلف يعني إمّا أعمدة "
+                "مفقودة أو ترتيباً مختلفاً — كلاهما يُنتج تنبؤاً خاطئاً بصمت."
+            )
+
+    def _align_features(self, features: dict[str, float]) -> np.ndarray:
+        """يبني متجه الميزات بترتيب التدريب بالضبط، ويفشل إن تعذّر ذلك."""
+        if self._feature_names:
+            missing = [k for k in self._feature_names if k not in features]
+            if missing:
+                # نسجّل بصراحة: القيمة ستكون صفراً.
+                logger.warning(
+                    "ML predict: %d ميزة تدريب غائبة عن الوارد (تُصفَّر): %s",
+                    len(missing), missing[:8],
+                )
+            vec = np.array(
+                [features.get(k, 0.0) for k in self._feature_names], dtype=float,
+            ).reshape(1, -1)
+            self._assert_feature_width(vec.shape[1])
+            return vec
+
+        # لا أسماء محفوظة — نرفض التخمين.
+        raise FeatureContractError(
+            "FEATURE_NAMES_MISSING: النموذج المحفوظ لا يحمل ترتيب أعمدة التدريب. "
+            "البناء من ترتيب قاموس الوارد يُنتج تنبؤاً على ميزات مُبدَّلة "
+            "المواضع بصمت (F1912/F1914). أعد تدريب النموذج أو حمّل نسخة "
+            "تحمل feature_names."
+        )
+
     def predict(
         self,
         features: np.ndarray | dict[str, float],
@@ -246,12 +312,10 @@ class MLTrader(BaseModelTrader):
             )
 
         if isinstance(features, dict):
-            if self._feature_names:
-                feat_array = np.array([features.get(k, 0.0) for k in self._feature_names]).reshape(1, -1)
-            else:
-                feat_array = np.array(list(features.values())).reshape(1, -1)
+            feat_array = self._align_features(features)
         else:
             feat_array = features.reshape(1, -1) if features.ndim == 1 else features
+            self._assert_feature_width(feat_array.shape[1])
 
         # Direction prediction. During an in-place retrain the booster is
         # momentarily un-fitted (new estimator created but .fit() not done yet);
