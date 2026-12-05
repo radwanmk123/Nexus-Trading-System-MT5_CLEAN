@@ -1,0 +1,220 @@
+==============================================================
+  NEXUS - WHO IS HOLDING THE PORTS?
+==============================================================
+
+Port 3100  : PID 9620   node.exe
+              cmd    : "node"   "D:\Nexus-Trading-System-MT5_CLEAN\dashboard\node_modules\.bin\\..\next\dist\bin\next" start -p 3100 --hostname 127.0.0.1
+              parent : PID 5300   cmd.exe
+                       C:\WINDOWS\system32\cmd.exe /d /s /c next start -p 3100 --hostname 127.0.0.1
+              grand  : PID 10984  node.exe
+                       "C:\Users\rd66\AppData\Local\hermes\node\\node.exe"  "C:\Users\rd66\AppData\Local\hermes\node\node_modules\npm\bin\npm-cli.js" run start -- --hostname 127.0.0.1
+
+Port 9000  : PID 9364   python.exe
+              cmd    : "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -m uvicorn services.nexus_api.main:app --host 0.0.0.0 --port 9000 --log-level info
+              parent : PID 9292   python.exe
+                       D:\Nexus-Trading-System-MT5_CLEAN\.venv\Scripts\python.exe -m uvicorn services.nexus_api.main:app --host 0.0.0.0 --port 9000 --log-level info
+              grand  : PID 5664   python.exe
+                       "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -u -c "import runpy, signal, sys
+
+def _stop(signum, frame):
+    raise KeyboardInterrupt(\"NEXUS graceful stop requested\")
+
+if hasattr(signal, \"SIGBREAK\"):
+    signal.signal(signal.SIGBREAK, _stop)
+sys.argv = [\"run.py\", \"--services\", \"nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api\", \"--no-frontend\", \"--paper\", \"--skip-preflight\"]
+runpy.run_path(\"run.py\", run_name=\"__main__\")
+"
+
+Port 9001  : PID 5676   python.exe
+              cmd    : "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -m uvicorn services.nexus_data.main:app --host 0.0.0.0 --port 9001 --log-level info
+              parent : PID 8668   python.exe
+                       D:\Nexus-Trading-System-MT5_CLEAN\.venv\Scripts\python.exe -m uvicorn services.nexus_data.main:app --host 0.0.0.0 --port 9001 --log-level info
+              grand  : PID 5664   python.exe
+                       "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -u -c "import runpy, signal, sys
+
+def _stop(signum, frame):
+    raise KeyboardInterrupt(\"NEXUS graceful stop requested\")
+
+if hasattr(signal, \"SIGBREAK\"):
+    signal.signal(signal.SIGBREAK, _stop)
+sys.argv = [\"run.py\", \"--services\", \"nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api\", \"--no-frontend\", \"--paper\", \"--skip-preflight\"]
+runpy.run_path(\"run.py\", run_name=\"__main__\")
+"
+
+Port 9002  : PID 9568   python.exe
+              cmd    : "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -m uvicorn services.nexus_features.main:app --host 0.0.0.0 --port 9002 --log-level info
+              parent : PID 4084   python.exe
+                       D:\Nexus-Trading-System-MT5_CLEAN\.venv\Scripts\python.exe -m uvicorn services.nexus_features.main:app --host 0.0.0.0 --port 9002 --log-level info
+              grand  : PID 5664   python.exe
+                       "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -u -c "import runpy, signal, sys
+
+def _stop(signum, frame):
+    raise KeyboardInterrupt(\"NEXUS graceful stop requested\")
+
+if hasattr(signal, \"SIGBREAK\"):
+    signal.signal(signal.SIGBREAK, _stop)
+sys.argv = [\"run.py\", \"--services\", \"nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api\", \"--no-frontend\", \"--paper\", \"--skip-preflight\"]
+runpy.run_path(\"run.py\", run_name=\"__main__\")
+"
+
+Port 9003  : PID 2244   python.exe
+              cmd    : "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -m uvicorn services.nexus_ml.main:app --host 0.0.0.0 --port 9003 --log-level info
+              parent : PID 10252  python.exe
+                       D:\Nexus-Trading-System-MT5_CLEAN\.venv\Scripts\python.exe -m uvicorn services.nexus_ml.main:app --host 0.0.0.0 --port 9003 --log-level info
+              grand  : PID 5664   python.exe
+                       "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -u -c "import runpy, signal, sys
+
+def _stop(signum, frame):
+    raise KeyboardInterrupt(\"NEXUS graceful stop requested\")
+
+if hasattr(signal, \"SIGBREAK\"):
+    signal.signal(signal.SIGBREAK, _stop)
+sys.argv = [\"run.py\", \"--services\", \"nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api\", \"--no-frontend\", \"--paper\", \"--skip-preflight\"]
+runpy.run_path(\"run.py\", run_name=\"__main__\")
+"
+
+Port 9004  : PID 4488   python.exe
+              cmd    : "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -m uvicorn services.nexus_agents.main:app --host 0.0.0.0 --port 9004 --log-level info
+              parent : PID 5652   python.exe
+                       D:\Nexus-Trading-System-MT5_CLEAN\.venv\Scripts\python.exe -m uvicorn services.nexus_agents.main:app --host 0.0.0.0 --port 9004 --log-level info
+              grand  : PID 5664   python.exe
+                       "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -u -c "import runpy, signal, sys
+
+def _stop(signum, frame):
+    raise KeyboardInterrupt(\"NEXUS graceful stop requested\")
+
+if hasattr(signal, \"SIGBREAK\"):
+    signal.signal(signal.SIGBREAK, _stop)
+sys.argv = [\"run.py\", \"--services\", \"nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api\", \"--no-frontend\", \"--paper\", \"--skip-preflight\"]
+runpy.run_path(\"run.py\", run_name=\"__main__\")
+"
+
+Port 9005  : PID 10176  python.exe
+              cmd    : "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -m uvicorn services.nexus_news.main:app --host 0.0.0.0 --port 9005 --log-level info
+              parent : PID 9180   python.exe
+                       D:\Nexus-Trading-System-MT5_CLEAN\.venv\Scripts\python.exe -m uvicorn services.nexus_news.main:app --host 0.0.0.0 --port 9005 --log-level info
+              grand  : PID 5664   python.exe
+                       "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -u -c "import runpy, signal, sys
+
+def _stop(signum, frame):
+    raise KeyboardInterrupt(\"NEXUS graceful stop requested\")
+
+if hasattr(signal, \"SIGBREAK\"):
+    signal.signal(signal.SIGBREAK, _stop)
+sys.argv = [\"run.py\", \"--services\", \"nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api\", \"--no-frontend\", \"--paper\", \"--skip-preflight\"]
+runpy.run_path(\"run.py\", run_name=\"__main__\")
+"
+
+Port 9006  : PID 10100  python.exe
+              cmd    : "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -m uvicorn services.nexus_risk.main:app --host 0.0.0.0 --port 9006 --log-level info
+              parent : PID 9160   python.exe
+                       D:\Nexus-Trading-System-MT5_CLEAN\.venv\Scripts\python.exe -m uvicorn services.nexus_risk.main:app --host 0.0.0.0 --port 9006 --log-level info
+              grand  : PID 5664   python.exe
+                       "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -u -c "import runpy, signal, sys
+
+def _stop(signum, frame):
+    raise KeyboardInterrupt(\"NEXUS graceful stop requested\")
+
+if hasattr(signal, \"SIGBREAK\"):
+    signal.signal(signal.SIGBREAK, _stop)
+sys.argv = [\"run.py\", \"--services\", \"nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api\", \"--no-frontend\", \"--paper\", \"--skip-preflight\"]
+runpy.run_path(\"run.py\", run_name=\"__main__\")
+"
+
+Port 9007  : PID 10708  python.exe
+              cmd    : "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -m uvicorn services.nexus_executor.main:app --host 0.0.0.0 --port 9007 --log-level info
+              parent : PID 6776   python.exe
+                       D:\Nexus-Trading-System-MT5_CLEAN\.venv\Scripts\python.exe -m uvicorn services.nexus_executor.main:app --host 0.0.0.0 --port 9007 --log-level info
+              grand  : PID 5664   python.exe
+                       "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -u -c "import runpy, signal, sys
+
+def _stop(signum, frame):
+    raise KeyboardInterrupt(\"NEXUS graceful stop requested\")
+
+if hasattr(signal, \"SIGBREAK\"):
+    signal.signal(signal.SIGBREAK, _stop)
+sys.argv = [\"run.py\", \"--services\", \"nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api\", \"--no-frontend\", \"--paper\", \"--skip-preflight\"]
+runpy.run_path(\"run.py\", run_name=\"__main__\")
+"
+
+Port 9008  : PID 5324   python.exe
+              cmd    : "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -m uvicorn services.nexus_monitor.main:app --host 0.0.0.0 --port 9008 --log-level info
+              parent : PID 3172   python.exe
+                       D:\Nexus-Trading-System-MT5_CLEAN\.venv\Scripts\python.exe -m uvicorn services.nexus_monitor.main:app --host 0.0.0.0 --port 9008 --log-level info
+              grand  : PID 5664   python.exe
+                       "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -u -c "import runpy, signal, sys
+
+def _stop(signum, frame):
+    raise KeyboardInterrupt(\"NEXUS graceful stop requested\")
+
+if hasattr(signal, \"SIGBREAK\"):
+    signal.signal(signal.SIGBREAK, _stop)
+sys.argv = [\"run.py\", \"--services\", \"nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api\", \"--no-frontend\", \"--paper\", \"--skip-preflight\"]
+runpy.run_path(\"run.py\", run_name=\"__main__\")
+"
+
+==============================================================
+  SUPERVISORS RUNNING?
+==============================================================
+
+  PID 6564   powershell.exe
+     "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "D:\Nexus-Trading-System-MT5_CLEAN\ops\nexus_watchdog_loop.ps1"
+     parent: PID 4688 explorer.exe
+  PID 8112   python.exe
+     "D:\Nexus-Trading-System-MT5_CLEAN\.venv\Scripts\python.exe" "D:\Nexus-Trading-System-MT5_CLEAN\nexus_stack_manager.py" serve 
+  PID 1320   python.exe
+     "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" "D:\Nexus-Trading-System-MT5_CLEAN\nexus_stack_manager.py" serve 
+     parent: PID 8112 python.exe
+  PID 5560   python.exe
+     D:\Nexus-Trading-System-MT5_CLEAN\.venv\Scripts\python.exe -u -c "import runpy, signal, sys
+
+def _stop(signum, frame):
+    raise KeyboardInterrupt(\"NEXUS graceful stop requested\")
+
+if hasattr(signal, \"SIGBREAK\"):
+    signal.signal(signal.SIGBREAK, _stop)
+sys.argv = [\"run.py\", \"--services\", \"nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api\", \"--no-frontend\", \"--paper\", \"--skip-preflight\"]
+runpy.run_path(\"run.py\", run_name=\"__main__\")
+"
+     parent: PID 1320 python.exe
+  PID 5664   python.exe
+     "C:\Users\rd66\AppData\Roaming\uv\python\cpython-3.11.16-windows-x86_64-none\python.exe" -u -c "import runpy, signal, sys
+
+def _stop(signum, frame):
+    raise KeyboardInterrupt(\"NEXUS graceful stop requested\")
+
+if hasattr(signal, \"SIGBREAK\"):
+    signal.signal(signal.SIGBREAK, _stop)
+sys.argv = [\"run.py\", \"--services\", \"nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api\", \"--no-frontend\", \"--paper\", \"--skip-preflight\"]
+runpy.run_path(\"run.py\", run_name=\"__main__\")
+"
+     parent: PID 5560 python.exe
+
+==============================================================
+  WATCHDOG GATE FILES
+==============================================================
+
+  PRESENT  manager.pid              age 25 min
+           content: 1320
+  absent   maintenance.flag
+  absent   watchdog.lock
+  absent   start-in-progress.flag
+  absent   stop.request
+
+==============================================================
+  HOW TO READ THIS
+==============================================================
+
+  * If a parent or grand parent mentions nexus_watchdog, the
+    watchdog loop is respawning services. Disable it by creating
+    the gate file, then restart by hand:
+
+        if not exist .nexus-runtime mkdir .nexus-runtime
+        type nul > .nexus-runtime\maintenance.flag
+
+  * If parent is a cmd.exe with START-NEXUS or run.py, you have
+    a leftover manual launcher window. Close that window.
+
+  * If parent is explorer.exe or a terminal, the process was
+    started by hand - close that terminal window.
+
