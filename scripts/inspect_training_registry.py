@@ -45,7 +45,7 @@ def inspect(db_path: str) -> dict:
             }
 
         summaries = con.execute("""
-            SELECT dataset_id, COUNT(*) AS rows,
+            SELECT dataset_id, COUNT(*) AS row_count,
                    MIN(timestamp) AS min_ts, MAX(timestamp) AS max_ts,
                    MIN(schema_version) AS schema_version,
                    string_agg(DISTINCT feature_schema_hash, ',') AS feature_hashes,
