@@ -91,6 +91,7 @@ def test_dataset_rebuild_deterministic(tmp_path):
     assert stored["train"] == int((len(data) + 10) * 0.70) - 5
     assert stored["val"] == int((len(data) + 10) * 0.15) - 5
     assert stored["test"] == len(data) - stored["train"] - stored["val"]
+    n = len(data)
 
     con = duckdb.connect(str(db), read_only=True)
     rows = con.execute(
