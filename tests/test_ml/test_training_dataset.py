@@ -27,6 +27,7 @@ from scripts.build_training_dataset import (  # noqa: E402
     feature_schema_hash,
     load_candles,
     store_dataset,
+    _attach_cross_asset_history,
 )
 
 
@@ -111,3 +112,38 @@ def test_dataset_id_changes_when_features_change():
     f1 = feature_schema_hash("XAUUSD", FEATURES)
     f2 = feature_schema_hash("XAUUSD", FEATURES[:-1])
     assert f1 != f2  # أي تغيير ميزات = dataset جديد
+
+
+def test_cross_asset_daily_features_use_previous_completed_session(monkeypatch):
+    """Intraday bars must not see the same session's eventual daily close."""
+    from services.nexus_features import cross_asset
+
+    dates = pd.date_range("2026-01-01", periods=8, freq="D", tz="UTC")
+    dxy = pd.Series([100.0 + i for i in range(8)], index=dates, name="DXY")
+    us10y = pd.Series([4.0 + i * 0.1 for i in range(8)], index=dates, name="US10Y")
+
+    def fake_history(symbol):
+        return {"DXY": dxy, "US10Y": us10y}[symbol]
+
+    monkeypatch.setattr(cross_asset, "fetch_historical_series", fake_history)
+
+    timestamps = pd.to_datetime([
+        "2026-01-07T00:00:00Z",
+        "2026-01-07T12:00:00Z",
+        "2026-01-08T00:00:00Z",
+    ])
+    feats = pd.DataFrame({
+        "timestamp": timestamps,
+        "open": [2000.0, 2001.0, 2002.0],
+        "close": [2000.5, 2001.5, 2002.5],
+    })
+
+    quality = _attach_cross_asset_history(feats)
+
+    # Jan 7 bars must use Jan 6's completed close (105), not Jan 7's (106).
+    assert feats.loc[0, "dxy_level"] == pytest.approx(105.0)
+    assert feats.loc[1, "dxy_level"] == pytest.approx(105.0)
+    # Jan 8 may use Jan 7's now-completed daily close (106).
+    assert feats.loc[2, "dxy_level"] == pytest.approx(106.0)
+    assert quality["availability_lag_sessions"] == 1
+    assert quality["lookahead"] == "one completed daily session lag"

@@ -102,7 +102,12 @@ def _attach_cross_asset_history(feats: "pd.DataFrame") -> dict[str, object]:
         "source": "yfinance", "filled_zero": [],
         "dxy_days": int(len(dxy)) if dxy is not None else 0,
         "us10y_days": int(len(us10y)) if us10y is not None else 0,
-        "lookahead": "none (backward as-of only)",
+        # Daily Yahoo bars are labelled by session date; the close is not
+        # safely available at that date's midnight. Use the previous completed
+        # observed session for every intraday bar on the current session.
+        "lookahead": "one completed daily session lag",
+        "availability_lag_sessions": 1,
+        "unavailable_rows": {},
     }
 
     ts = pd.to_datetime(feats["timestamp"], utc=True)
@@ -128,6 +133,10 @@ def _attach_cross_asset_history(feats: "pd.DataFrame") -> dict[str, object]:
         # ميل: (آخر قيمة - متوسط 20 يوماً) / متوسط 20
         ma20 = daily.rolling(20, min_periods=5).mean()
         out[f"{prefix}_trend_score"] = ((daily - ma20) / ma20.replace(0, np.nan)).fillna(0.0)
+        # A daily index date is a session label, not an intraday publication
+        # timestamp. Shift the complete feature vector by one observed session
+        # so no bar can consume that same session's eventual close.
+        out = out.shift(1)
         return out.dropna(subset=[f"{prefix}_level"])
 
     dxy_feat = _daily_features(dxy, "dxy")
@@ -143,7 +152,11 @@ def _attach_cross_asset_history(feats: "pd.DataFrame") -> dict[str, object]:
         values = aligned[daily_col].to_numpy()
         if not np.isfinite(values).any():
             return False
-        # أول أيام لا قيمة سابقة لها: تبقى NaN ثم تُصفَّر ويُعلن ذلك
+        # أول أيام لا تتوفر لها جلسة يومية مكتملة سابقة تبقى NaN؛
+        # وسيستبعدها dropna من Dataset بدلاً من اختلاق قيمة.
+        missing_rows = int((~np.isfinite(values)).sum())
+        if missing_rows:
+            quality["unavailable_rows"][col] = missing_rows
         feats[col] = values
         return True
 
