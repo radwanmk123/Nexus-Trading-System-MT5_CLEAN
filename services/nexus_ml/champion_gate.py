@@ -190,7 +190,11 @@ def _champion_metrics(champion_path: Path) -> dict[str, float] | None:
         if not isinstance(perf, dict):
             return None
         return {
-            "profit_factor": float(perf.get("profit_factor", 0.0) or 0.0),
+            # None يُبقى None => NO_PROFIT_FACTOR، لا صفر مضلّل.
+            "profit_factor": (
+                None if perf.get("profit_factor") is None
+                else float(perf.get("profit_factor") or 0.0)
+            ),
             "expectancy": float(perf.get("expectancy", 0.0) or 0.0),
             "win_rate": float(perf.get("win_rate", 0.0) or 0.0),
             "max_drawdown": float(perf.get("max_drawdown", 0.0) or 0.0),
@@ -237,7 +241,14 @@ def evaluate(
                         f"عدد الصفقات {int(trades)} < الحد الأدنى {policy.min_trades} — "
                         "لا يمكن الحكم اقتصادياً على عيّنة أصغر")
 
-    pf = m.get("profit_factor", 0.0)
+    # F-profit_factor (2026-12-04): None = غير معرَّف (ربح بلا خسائر).
+    # يجب ألا يُفسَّر كصفر ولا أن يُسقط الكود بـ TypeError.
+    raw_pf = m.get("profit_factor")
+    if raw_pf is None:
+        return _verdict(False, "NO_PROFIT_FACTOR",
+                        "profit_factor غير معرَّف — لا خسائر في العيّنة، "
+                        "فلا يمكن حساب نسبة الربح إلى الخسارة")
+    pf = float(raw_pf)
     if pf <= 0:
         return _verdict(False, "NO_PROFIT_FACTOR",
                         "profit_factor غير محسوب (0) — الباكتيست لم يُنتج صفقات رابحة/خاسرة")

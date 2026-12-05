@@ -140,7 +140,17 @@ def compute_live_metrics(
         "account_trades_total": len(all_trades),
         "total_trades": n,
         "win_rate": round(len(wins) / n, 4) if n else 0.0,
-        "profit_factor": round(sum(wins) / abs(sum(losses)), 4) if losses else 0.0,
+        # F-profit_factor (2026-12-04): بلا خسائر، الربح/الخسارة غير معرَّف —
+        # لا صفر. المعروض كان 0.0 مع win_rate=1.0 وصفقة رابحة واحدة، فيبدو
+        # كأداء كارثي وهو في الحقيقة "لا بيانات كافية". None يُميّز الحالتين.
+        "profit_factor": (
+            round(sum(wins) / abs(sum(losses)), 4) if losses
+            else (None if wins else 0.0)
+        ),
+        "profit_factor_basis": (
+            "undefined_no_losses" if (wins and not losses)
+            else ("no_closed_trades" if not n else "computed")
+        ),
         "sharpe_ratio": round(sharpe, 4),
         "sortino_ratio": round(sortino, 4),
         "max_drawdown": -round(drawdown, 6),

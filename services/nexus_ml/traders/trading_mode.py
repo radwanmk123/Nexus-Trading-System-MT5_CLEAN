@@ -144,12 +144,30 @@ def get_mode_config(mode: TradingMode) -> TradingModeConfig:
             operational_tf="M5",
             confirmation_tfs=["M15", "H1"],
             min_mtf_agreement=1,       # at least 1 HTF must agree
-            # SL/TP — widened for gold: ATR-based floor (Fix #3) handles the
-            # minimum; these ranges are the hard clamp. Old sl_max=15 was only
-            # $0.15 for gold (pip=0.01), now 2500 pips = $25 — still tight vs
-            # gold's $30-60 hourly range but the ATR floor overrides anyway.
-            sl_min=50.0,   sl_max=2500.0,
-            tp_min=80.0,   tp_max=5000.0,
+            # ── SL/TP clamp — مُعاير على بيانات حقيقية (2026-12-04) ──────
+            #
+            # القيم السابقة: sl_min=50, sl_max=2500 (=$25 على الذهب).
+            # تعليق الكود القديم قال "still tight vs gold's $30-60 hourly
+            # range" — لكن SCALPING يعمل على M5 لا H1، ونطاق شمعة M5
+            # للذهب $1–4 لا $30–60.
+            #
+            # القياس على 22 صفقة حقيقية (reports/reports/outbox/2.txt):
+            #   وسيط مسافة الإغلاق      $5.53
+            #   الربع الثالث            $10.86
+            #   الـ95%                  $24.67   ← يلامس السقف
+            #   أكبر خسارة              $25.41   ← السقف يقصّها
+            #   الرابحة وسيط $5.53 / الخاسرة وسيط $5.82  (متطابقان)
+            #   2 من 22 صفقة (9%) لامست 90% من السقف
+            #
+            # الخلل المركّب: السقف $25 أكبر من اللازم (6–25 ضعف نطاق M5)
+            # **وفي الوقت نفسه** يقصّ الصفقات التي تحتاج مساحة أكبر، فلا
+            # يمنع ضرراً ولا يسمح بحركة طبيعية.
+            #
+            # الجديد: السقف ≈ 2.5–3 × ATR(M5 ≈ $3-4) = $8–12.
+            # sl_min رُفع من 0.50$ إلى 1.00$ لأن وقفاً بـ$0.50 على M5
+            # يُضرب بالضجيج قبل أي حركة.
+            sl_min=100.0,  sl_max=1200.0,     # $1.00 – $12.00
+            tp_min=200.0,  tp_max=2400.0,     # $2.00 – $24.00
             sl_atr_multiplier=1.5,
             tp_atr_multiplier=4.0,     # wider TP: aim for 4× ATR reward
             # Hold time
