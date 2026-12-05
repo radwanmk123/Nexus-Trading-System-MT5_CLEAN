@@ -1,0 +1,97 @@
+
+D:\Nexus-Trading-System-MT5_CLEAN>cd /d D:\Nexus-Trading-System-MT5_CLEAN && copy "%USERPROFILE%\Downloads\verify_after_restart.bat" . && verify_after_restart.bat
+        1 file(s) copied.
+'��───────────────────────' is not recognized as an internal or external command,
+operable program or batch file.
+'cd5393' is not recognized as an internal or external command,
+operable program or batch file.
+'vice' is not recognized as an internal or external command,
+operable program or batch file.
+'xe' is not recognized as an internal or external command,
+operable program or batch file.
+'─────' is not recognized as an internal or external command,
+operable program or batch file.
+'-' is not recognized as an internal or external command,
+operable program or batch file.
+'json')' is not recognized as an internal or external command,
+operable program or batch file.
+'g)' is not recognized as an internal or external command,
+operable program or batch file.
+'─────────────────────────────' is not recognized as an internal or external command,
+operable program or batch file.
+[5/5] Is the dashboard responding on 3100?
+      WARN - dashboard returned "307" (Next.js dev may still be compiling
+             give it 60s and reload http://127.0.0.1:3100
+
+============================================================
+  RESULT: SOME CHECKS FAILED - see FAIL lines above.
+  Send this whole window back.
+============================================================
+
+Press any key to continue . . .
+
+D:\Nexus-Trading-System-MT5_CLEAN>cd /d D:\Nexus-Trading-System-MT5_CLEAN && copy "%USERPROFILE%\Downloads\verify_after_restart.bat" . && verify_after_restart.bat
+Overwrite .\verify_after_restart.bat? (Yes/No/All): n
+        0 file(s) copied.
+'��───────────────────────────────────────' is not recognized as an internal or external command,
+operable program or batch file.
+'cd5393' is not recognized as an internal or external command,
+operable program or batch file.
+'vice' is not recognized as an internal or external command,
+operable program or batch file.
+'xe' is not recognized as an internal or external command,
+operable program or batch file.
+'─────' is not recognized as an internal or external command,
+operable program or batch file.
+'-' is not recognized as an internal or external command,
+operable program or batch file.
+'json')' is not recognized as an internal or external command,
+operable program or batch file.
+'g)' is not recognized as an internal or external command,
+operable program or batch file.
+'─────────────────────────────' is not recognized as an internal or external command,
+operable program or batch file.
+[5/5] Is the dashboard responding on 3100?
+      WARN - dashboard returned "!DCODE!" (Next.js dev may still be compiling
+             give it 60s and reload http://127.0.0.1:3100
+
+============================================================
+  RESULT: SOME CHECKS FAILED - see FAIL lines above.
+  Send this whole window back.
+============================================================
+
+Press any key to continue . . .
+
+D:\Nexus-Trading-System-MT5_CLEAN>cd /d D:\Nexus-Trading-System-MT5_CLEAN && copy "%USERPROFILE%\Downloads\verify_after_restart.bat" . && verify_after_restart.bat
+Overwrite .\verify_after_restart.bat? (Yes/No/All): y
+        1 file(s) copied.
+'��───────────────────────────────────────' is not recognized as an internal or external command,
+operable program or batch file.
+'cd5393' is not recognized as an internal or external command,
+operable program or batch file.
+'vice' is not recognized as an internal or external command,
+operable program or batch file.
+'xe' is not recognized as an internal or external command,
+operable program or batch file.
+'─────' is not recognized as an internal or external command,
+operable program or batch file.
+'-' is not recognized as an internal or external command,
+operable program or batch file.
+'json')' is not recognized as an internal or external command,
+operable program or batch file.
+'g)' is not recognized as an internal or external command,
+operable program or batch file.
+'─────────────────────────────' is not recognized as an internal or external command,
+operable program or batch file.
+[5/5] Is the dashboard responding on 3100?
+      WARN - dashboard returned "!DCODE!" (Next.js dev may still be compiling
+             give it 60s and reload http://127.0.0.1:3100
+
+============================================================
+  RESULT: SOME CHECKS FAILED - see FAIL lines above.
+  Send this whole window back.
+============================================================
+
+Press any key to continue . . .
+
+D:\Nexus-Trading-System-MT5_CLEAN>
