@@ -553,6 +553,45 @@ async def train_traders(req: TrainRequest, background_tasks: BackgroundTasks):
     )
 
 
+def rank_leaderboard(
+    leaderboard: list[dict[str, Any]],
+    inplace: bool = False,
+) -> str:
+    """يرتّب لوحة المقارنة ويُعيد اسم أفضل نموذج ("" إذا لا صفقات لأي نموذج).
+
+    F-best_model (2026-12-04): الترتيب بـ Sharpe وحده كان يجعل "صفر صفقات"
+    يتصدّر. الدليل من تشغيل حقيقي (reports/reports/outbox/4.txt):
+
+        best_model: GenAI Agents
+        GenAI Agents                  PF=0.0  WR=0.0  trades=0   <-- تُوِّج
+        ML (XGB+LGB)                  PF=-    WR=1.0  trades=1
+
+    النماذج الثلاثة غير المدرَّبة لها sharpe=0.0، والترتيب التنازلي الثابت
+    يترك ترتيب القائمة كما هو فتتصدّر GenAI (أول عنصر) بلا صفقة واحدة.
+
+    الآن: الأفضل = أعلى Sharpe بين النماذج التي لها صفقات فعلية، وكسر
+    التعادل بـ Win Rate ثم Profit Factor. Sharpe=0 مع صفر صفقات ليس
+    "أفضل" بل "لا بيانات" => أسفل القائمة ولا لقب.
+    """
+
+    def _rank(entry: dict[str, Any]) -> tuple[float, float, float, float]:
+        trades_n = int(entry.get("total_trades") or 0)
+        if trades_n <= 0:
+            return (-1.0, 0.0, 0.0, 0.0)          # أسفل القائمة دائماً
+        return (
+            1.0,
+            float(entry.get("sharpe_ratio") or 0.0),
+            float(entry.get("win_rate") or 0.0),
+            float(entry.get("profit_factor") or 0.0),   # None -> 0.0
+        )
+
+    board = leaderboard if inplace else list(leaderboard)
+    board.sort(key=_rank, reverse=True)
+    if board and _rank(board[0])[0] > 0:
+        return str(board[0].get("name") or "")
+    return ""
+
+
 @router.get("/comparison", response_model=ComparisonResponse)
 async def model_comparison():
     """Compare performance across all model types for leaderboard."""
@@ -600,9 +639,7 @@ async def model_comparison():
         if eq:
             equity_curves[name] = eq
 
-    # Sort by Sharpe ratio descending
-    leaderboard.sort(key=lambda x: x["sharpe_ratio"], reverse=True)
-    best = leaderboard[0]["name"] if leaderboard else ""
+    best = rank_leaderboard(leaderboard, inplace=True)
 
     return ComparisonResponse(
         leaderboard=leaderboard,
