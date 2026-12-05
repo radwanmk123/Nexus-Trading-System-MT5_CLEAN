@@ -102,3 +102,12 @@ Commits:
 - No local pytest, integration test, training, backtest, deployment, service restart or broker action has been performed in this session.
 
 **Current implementation status:** Partial migration only. Do not mark the risk policy as fully unified or live-verified until all acceptance criteria in section 7 pass.
+
+
+### SL/TP and cost parity audit (2026-12-05)
+
+A source-level audit was committed as `docs/SLTP_COST_PARITY_AUDIT.md`. It records the observed differences across live execution, Triple Barrier labels, the default `future1` dataset path, the main backtest engine, the strategy backtest, and the ML SL/TP backtester. It also identifies the XAUUSD pip-unit review required in the ML SL/TP backtester.
+
+This audit deliberately did **not** change code or numeric defaults: the current paths do not share the same definition of one-way versus round-trip cost, and they use materially different spread/slippage assumptions and barrier geometry. A mechanical unification would alter training labels and reported backtest economics without an approved cost/label definition. The next implementation gate is to define those semantics and preserve legacy dataset reproducibility before migrating consumers.
+
+Audit commit: `f457b26fb56843eca8c4225c7d6a280b4d5ebb9f`.
