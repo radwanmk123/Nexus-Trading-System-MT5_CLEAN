@@ -63,3 +63,37 @@ def test_check_daily_loss_trips_at_2pct():
     eng = re_mod.RulesEngine()
     v = eng.check_daily_loss(2.0)
     assert v is not None, "daily loss 2.0% must trip the 2.0% limit"
+
+
+
+def test_rules_engine_applies_runtime_per_trade_budget():
+    eng = re_mod.RulesEngine()
+    eng.apply_runtime_overrides({"risk_per_trade_pct": 0.25})
+    assert eng._cfg.max_risk_per_trade_pct == 0.25
+
+
+def test_rules_engine_runtime_per_trade_budget_cannot_exceed_cap():
+    eng = re_mod.RulesEngine()
+    eng.apply_runtime_overrides({"risk_per_trade_pct": 5.0})
+    assert eng._cfg.max_risk_per_trade_pct == 0.5
+
+
+def test_ml_modes_use_shared_runtime_risk_policy(monkeypatch):
+    from services.nexus_ml.traders import trading_mode as tm
+
+    policy = {
+        "risk_per_trade_pct": 0.35,
+        "max_daily_loss_pct": 1.5,
+        "max_weekly_dd_pct": 4.0,
+        "max_daily_trades": 4,
+        "max_open_positions": 2,
+    }
+    monkeypatch.setattr(tm.runtime_settings, "get_cached", lambda: policy.copy())
+
+    for mode in (tm.TradingMode.SCALPING, tm.TradingMode.SWING):
+        cfg = tm.get_mode_config(mode)
+        assert cfg.risk_per_trade == 0.0035
+        assert cfg.max_daily_loss_pct == 0.015
+        assert cfg.max_weekly_dd_pct == 0.04
+        assert cfg.max_daily_trades == 4
+        assert cfg.max_open_positions == 2
