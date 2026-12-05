@@ -7,9 +7,14 @@ and returns the *same* DataFrame with new indicator columns appended.
 """
 from __future__ import annotations
 
+import logging
+
 import numpy as np
 import pandas as pd
+
 from shared.pandas_ta_compat import ta
+
+logger = logging.getLogger(__name__)
 
 
 # ── EMA ──────────────────────────────────────────────────────────────────────
@@ -113,19 +118,72 @@ def calculate_adx(df: pd.DataFrame, period: int = 14) -> pd.DataFrame:
 # ── Ichimoku Cloud ───────────────────────────────────────────────────────────
 
 def calculate_ichimoku(df: pd.DataFrame) -> pd.DataFrame:
-    ichi = ta.ichimoku(df["high"], df["low"], df["close"])
-    if ichi is not None and isinstance(ichi, tuple) and len(ichi) >= 1:
-        span = ichi[0]
-        if span is not None and not span.empty:
-            cols = span.columns.tolist()
-            mapping = {
-                cols[0]: "ichi_conversion",
-                cols[1]: "ichi_base",
-                cols[2]: "ichi_span_a",
-                cols[3]: "ichi_span_b",
-            }
-            for src, dst in mapping.items():
-                df[dst] = span[src].values[: len(df)]
+    """يحسب سحابة Ichimoku بطريقة لا تعتمد على قيمة إرجاع ستُزال.
+
+    F1937 (2026-12-04): ``ta.ichimoku`` كان يُستدعى بلا وسائط ويُتوقّع
+    إرجاع **tuple** — وهو سلوك مُعلَن للإزالة في pandas-ta:
+      - الإصدار القادم: الإرجاع يصبح DataFrame واحداً.
+      - الإصدار الذي بعده: الـtuple يُحذف كلياً.
+    أي أن الترقية كانت ستُوقف حساب Ichimoku **بصمت** (لا استثناء، فقط
+    أعمدة مفقودة)، وهذا نفس نمط الخطر في F1937.
+
+    الحل: طلب ``as_dataframe=True`` صريحاً (القيمة المستقبلية)، مع مسار
+    احتياطي للنسخ القديمة التي لا تعرف الوسيط.
+    """
+    span = None
+    try:
+        result = ta.ichimoku(
+            df["high"], df["low"], df["close"], as_dataframe=True,
+        )
+    except TypeError:
+        # نسخة لا تعرف as_dataframe (مثل 0.4.47) — نستخدم الـtuple.
+        result = ta.ichimoku(df["high"], df["low"], df["close"])
+
+    if isinstance(result, tuple):
+        # المسار الحالي: (span DataFrame, span projection) — أو None
+        span = result[0] if len(result) >= 1 else None
+    else:
+        span = result
+
+    if span is None:
+        return df
+    try:
+        if not hasattr(span, "empty") or span.empty:
+            return df
+        cols = list(span.columns)
+        if len(cols) < 4:
+            logger.warning(
+                "calculate_ichimoku: عدد أعمدة غير متوقع (%d): %s", len(cols), cols
+            )
+            return df
+        # أسماء الأعمدة في pandas-ta: ISA_9 (span A)، ISB_26 (span B)،
+        # ITS_9 (conversion)، IKS_26 (base)، ICS_26 (chikou). نُسند
+        # بالمعنى الدلالي لا بالترتيب لأنه قد يتغيّر بين الإصدارات.
+        semantic = {
+            "ITS": "ichi_conversion",
+            "IKS": "ichi_base",
+            "ISA": "ichi_span_a",
+            "ISB": "ichi_span_b",
+        }
+        assigned = 0
+        for src in cols:
+            key = src.split("_")[0].upper()
+            dst = semantic.get(key)
+            if dst:
+                df[dst] = span[src].to_numpy()[: len(df)]
+                assigned += 1
+        if assigned < 3:
+            # احتياط: إسناد بالترتيب إذا لم تُطابق الأسماء
+            order = ["ichi_conversion", "ichi_base", "ichi_span_a", "ichi_span_b"]
+            for idx, dst in enumerate(order[: len(cols)]):
+                if dst not in df.columns:
+                    df[dst] = span[cols[idx]].to_numpy()[: len(df)]
+            logger.warning(
+                "calculate_ichimoku: أسماء أعمدة غير معروفة %s — أُسندت بالترتيب",
+                cols,
+            )
+    except Exception:
+        logger.warning("calculate_ichimoku: تعذّر إسناد الأعمدة", exc_info=True)
     return df
 
 

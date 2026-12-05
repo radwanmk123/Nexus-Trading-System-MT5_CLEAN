@@ -157,7 +157,8 @@ class TestLabelHorizon:
     """F1902: horizon_bars يجب أن يعكس الزمن الحقيقي بين الشمعتين."""
 
     @pytest.fixture(scope="class")
-    def bars_between(self):
+    @classmethod
+    def bars_between(cls):
         module = pytest.importorskip("services.nexus_ml.main")
         return module._bars_between
 
@@ -266,7 +267,8 @@ class TestCrossAssetHistory:
     """TR-09: لا ملء صامت بالأصفار لميزات تُستخدم في القرار."""
 
     @pytest.fixture(scope="class")
-    def builder(self):
+    @classmethod
+    def builder(cls):
         import importlib.util
         spec = importlib.util.spec_from_file_location(
             "build_training_dataset",
