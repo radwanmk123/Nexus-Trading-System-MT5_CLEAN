@@ -111,3 +111,23 @@ def test_missing_columns_raise():
         triple_barrier_labels(pd.DataFrame({"close": [1]}), horizon=5)
     with pytest.raises(ValueError):
         triple_barrier_labels(_df([[100, 100, 99, 100, 1]]), horizon=0)
+
+
+
+def test_timeout_applies_round_trip_cost_only_once():
+    # Gross move +0.40 exceeds round-trip cost 0.30; entry already includes
+    # cost for barrier placement, so timeout must not require another +0.30.
+    df = _df([
+        [100.0, 100.1, 99.9, 100.0, 1.0],
+        [100.0, 100.5, 100.1, 100.2, 1.0],
+        [100.2, 100.5, 100.1, 100.4, 1.0],
+    ])
+    labels = triple_barrier_labels(df, horizon=2, cost=0.30)
+    assert labels.iloc[0] == 1
+
+
+def test_triple_barrier_rejects_negative_cost():
+    df = _df([[100.0, 100.1, 99.9, 100.0, 1.0],
+              [100.0, 100.1, 99.9, 100.0, 1.0]])
+    with pytest.raises(ValueError, match="cost"):
+        triple_barrier_labels(df, horizon=1, cost=-0.1)

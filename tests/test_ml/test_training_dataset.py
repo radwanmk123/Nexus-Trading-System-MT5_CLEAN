@@ -85,7 +85,7 @@ def test_dataset_rebuild_deterministic(tmp_path):
     assert ds1 == ds2
 
     # تخزين مرة، ثم تخزين dataset ثانٍ بمعاملات مختلفة → id مختلف
-    stored = store_dataset(str(db), ds1, fhash, "test", data, FEATURES)
+    stored = store_dataset(str(db), ds1, fhash, "test", data, FEATURES, horizon_bars=5)
     total = stored["train"] + stored["val"] + stored["test"]
     assert total == len(data)
     # 70/15/15 (±1 لكل قسم بسبب التقريب)
@@ -95,10 +95,11 @@ def test_dataset_rebuild_deterministic(tmp_path):
 
     con = duckdb.connect(str(db), read_only=True)
     rows = con.execute(
-        "SELECT split, timestamp FROM training_dataset WHERE dataset_id=? ORDER BY timestamp",
+        "SELECT split, timestamp, horizon_bars FROM training_dataset WHERE dataset_id=? ORDER BY timestamp",
         [ds1],
     ).fetchall()
     assert len(rows) == n
+    assert {r[2] for r in rows} == {5}
     splits_seen = [r[0] for r in rows]
     # النوافذ لا تعبر الحدود: train ثم val ثم test ككتل متتالية
     boundaries = "".join(s[0] for s in splits_seen)

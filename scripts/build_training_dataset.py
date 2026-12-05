@@ -301,6 +301,11 @@ def build_dataset(symbol: str, timeframe: str, db_path: str,
     if missing:
         raise SystemExit(f"محرك الإنتاج ينقصه أعمدة: {missing}")
 
+    if horizon < 1:
+        raise ValueError("horizon يجب أن يكون >= 1")
+    if not np.isfinite(cost) or cost < 0:
+        raise ValueError("cost يجب أن تكون قيمة منتهية وغير سالبة")
+
     if label_mode == "triple_barrier":
         # T8+: أفق صفقة كامل (TP/SL تكيّفي بـATR + تكلفة داخل الهدف) — عقد P6
         from services.nexus_ml.labels import triple_barrier_labels
@@ -309,11 +314,14 @@ def build_dataset(symbol: str, timeframe: str, db_path: str,
             ambiguous="sl",
         )
     else:
-        # عقد T4: 1 إذا close[t+h] > close[t] — آخر h صفوف بلا مستقبل
+        # عقد T4: صعود صافٍ فقط إذا تجاوزت الحركة الإجمالية تكلفة round-trip.
+        # آخر h صفوف بلا مستقبل تبقى -1 وتُستبعد أدناه.
         close = feats["close"].to_numpy()
         label = np.full(len(feats), -1, dtype=np.int8)
-        label[:-horizon] = [future_label(close[i], close[i + horizon])
-                            for i in range(len(close) - horizon)]
+        label[:-horizon] = [
+            future_label(close[i], close[i + horizon], cost=cost)
+            for i in range(len(close) - horizon)
+        ]
         feats["label"] = label
 
     data = feats.dropna(subset=["label"] + [c for c in feature_names if c not in later_added]).reset_index(drop=True)
@@ -424,7 +432,8 @@ def economic_features(db_path: str, timestamps: pd.Series) -> pd.DataFrame:
 
 
 def store_dataset(db_path: str, dataset_id: str, fhash: str, data_source: str,
-                  data: pd.DataFrame, feature_names: list[str]) -> dict:
+                  data: pd.DataFrame, feature_names: list[str],
+                  horizon_bars: int = LABEL_HORIZONS_BARS["live_history"]) -> dict:
     n = len(data)
     n_train = int(n * SPLIT_RATIOS[0])
     n_val = int(n * SPLIT_RATIOS[1])
@@ -486,7 +495,7 @@ def store_dataset(db_path: str, dataset_id: str, fhash: str, data_source: str,
         "timestamp": ts_vals,
         "y": y_vals.values,
         "sample_weight": sw_vals.values,
-        "horizon_bars": int(LABEL_HORIZONS_BARS["live_history"]),
+        "horizon_bars": int(horizon_bars),
     })
     for fname in feature_names:
         stage_df[f"f_{fname}"] = data[fname].to_numpy(dtype="float64")
@@ -595,7 +604,10 @@ def main() -> None:
             wcon.execute("DELETE FROM training_dataset WHERE dataset_id=?", [ds_id])
             wcon.execute("CHECKPOINT")
             wcon.close()
-        stored = store_dataset(args.db, ds_id, fhash, args.data_source, data, feature_names)
+        stored = store_dataset(
+            args.db, ds_id, fhash, args.data_source, data, feature_names,
+            horizon_bars=horizon,
+        )
         print(f"dataset {ds_id} مخزّن: {stored}")
         summary = {"dataset_id": ds_id, "stored": stored, "distribution": dist,
                    "feature_schema_hash": fhash, "ts_min": ts_min, "ts_max": ts_max,

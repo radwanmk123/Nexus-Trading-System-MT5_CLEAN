@@ -51,6 +51,17 @@ def test_future_label_direction():
     assert future_label(100.0, 100.0) == 0  # تساوي = 0 (لا صعود)
 
 
+def test_future_label_applies_round_trip_cost_once():
+    assert future_label(100.0, 100.29, cost=0.30) == 0
+    assert future_label(100.0, 100.30, cost=0.30) == 0
+    assert future_label(100.0, 100.31, cost=0.30) == 1
+
+
+def test_future_label_rejects_invalid_cost():
+    with pytest.raises(ValueError, match="cost"):
+        future_label(100.0, 101.0, cost=-0.1)
+
+
 def test_validate_labeled_record_ok():
     validate_labeled_record(_rec(label=1, close=100.0, future_close=101.0))
     validate_labeled_record(_rec(label=0, close=100.0, future_close=99.0))

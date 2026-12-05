@@ -42,6 +42,8 @@ def triple_barrier_labels(
         raise ValueError(f"df missing columns: {missing}")
     if horizon < 1:
         raise ValueError("horizon must be >= 1")
+    if not np.isfinite(cost) or cost < 0:
+        raise ValueError("cost must be finite and >= 0")
     if ambiguous not in ("sl", "tp", "zero"):
         raise ValueError("ambiguous must be 'sl' | 'tp' | 'zero'")
 
@@ -84,9 +86,11 @@ def triple_barrier_labels(
                 labels[t] = 1
                 break
         else:
-            # timeout: net-of-cost direction, dead zone → 0 (no edge)
-            move = close[t + horizon] - entry
-            labels[t] = 1 if move > cost else 0
+            # Timeout compares the gross market move with the round-trip
+            # cost exactly once. 'entry' already includes cost for TP/SL
+            # barrier placement; subtracting it again here double-counts it.
+            gross_move = close[t + horizon] - close[t]
+            labels[t] = 1 if gross_move > cost else 0
 
     return pd.Series(labels, index=df.index, name=f"label_h{horizon}")
 

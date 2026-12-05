@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import math
 import os
 from datetime import datetime
 
@@ -33,9 +34,11 @@ def future_return(prev_close: float, next_close: float) -> float:
     return next_close / prev_close - 1.0
 
 
-def future_label(prev_close: float, next_close: float) -> int:
-    """label = 1 إذا close[t+1] > close[t] وإلا 0 (لا تسريب للماضي)."""
-    return 1 if next_close > prev_close else 0
+def future_label(prev_close: float, next_close: float, cost: float = 0.0) -> int:
+    """صعود صافٍ بعد تكلفة round-trip بوحدات السعر؛ التعادل/الحركة دون التكلفة = 0."""
+    if not math.isfinite(float(cost)) or cost < 0:
+        raise ValueError("cost يجب أن تكون قيمة منتهية وغير سالبة")
+    return 1 if (next_close - prev_close) > cost else 0
 
 
 def future_timestamp_ok(timestamp: datetime | str, future_ts: datetime | str) -> bool:
