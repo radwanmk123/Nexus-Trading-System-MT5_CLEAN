@@ -1,6 +1,6 @@
 # Nexus Risk Policy — Single Source of Truth
 
-**Status:** Policy approved; implementation migration pending  
+**Status:** Policy approved; partial code migration committed; verification and remaining migration pending  
 **Approved authority:** `shared/runtime_settings.py`  
 **Branch:** `main`  
 **Scope:** XAUUSD first; all symbols must use the same policy contract with symbol-specific cost/specification inputs where required.
@@ -76,4 +76,29 @@ The migration is complete only when:
 - Tests prove caps cannot be loosened and parity holds across live, ML, labels, dataset and backtest.
 - A release report records exact commit, tests, residual risks and rollout status.
 
-**Current implementation status:** Not yet complete. This commit records the approved authority and migration contract; it does not claim that all consumers have already been migrated or that runtime behavior has changed.
+## 8. Implementation progress (2026-12-05)
+
+The following changes have been committed to `main` after approval:
+
+- `services/nexus_risk/rules_engine.py`: applies the canonical runtime per-trade risk budget in addition to daily and weekly limits.
+- `services/nexus_decision/__init__.py`: removes the independent 1% / 20% environment defaults and reads risk-per-trade, daily-loss and open-position limits from the shared runtime cache.
+- `services/nexus_ml/traders/trading_mode.py`: SCALPING and SWING risk budget, daily/weekly loss limits, daily trade cap and open-position cap now derive from the shared runtime cache; strategy-specific SL/TP and R:R values remain unchanged.
+- `services/nexus_agents/agents/risk_manager.py`: refreshes the shared runtime settings and uses them for per-trade risk, daily/weekly loss, open positions and daily trade count.
+- `tests/test_r01_risk_caps.py`: adds checks for runtime per-trade cap application and ML-mode policy consumption.
+
+Commits:
+- `c7d6635e2efcdaaef4b34fa7dcc5d13469c33f27`
+- `a838c6926c1f8b7a4e1f39cab090bfa573f802db`
+- `4e748f013a5b20547b164feff3460911b59c780c`
+- `195edea755e1f61802f99fce9cd51110c0814d84`
+- `6fa29c398944d0f7b026600e1817a51dd017f22d`
+
+### Remaining work / limitations
+
+- Decision and ML mode consumers use the process-local runtime cache. Their refresh lifecycle and behavior during Redis outage still need to be made explicit and tested.
+- SL/TP geometry, minimum R:R, spread, slippage and symbol-aware costs have **not** been unified.
+- YAML remains a source for non-budget risk controls and sizing factors.
+- Backtest and dataset builder have not yet been migrated to the shared risk-policy contract.
+- No local pytest, integration test, training, backtest, deployment, service restart or broker action has been performed in this session.
+
+**Current implementation status:** Partial migration only. Do not mark the risk policy as fully unified or live-verified until all acceptance criteria in section 7 pass.
