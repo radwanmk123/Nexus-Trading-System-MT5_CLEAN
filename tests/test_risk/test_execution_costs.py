@@ -30,7 +30,9 @@ def _quote(**overrides):
         "commission_currency": "USD",
         "pnl_currency": "USD",
         "lot_size": 0.5,
-        "cost_source": "test_fixture",
+        "spread_source": "observed_ticks",
+        "slippage_source": "broker_deals",
+        "commission_source": "broker_deals",
     }
     values.update(overrides)
     return costs.calculate_round_trip_cost(**values)
@@ -70,7 +72,8 @@ def test_mid_price_cost_uses_average_entry_exit_spread():
         {"entry_slippage_price": -0.01},
         {"commission_per_lot_round_trip": -1.0},
         {"lot_size": 0.0},
-        {"cost_source": ""},
+        {"spread_source": ""},
+        {"pnl_currency": "EUR", "commission_currency": "EUR"},
         {"commission_currency": "EUR"},
     ],
 )
