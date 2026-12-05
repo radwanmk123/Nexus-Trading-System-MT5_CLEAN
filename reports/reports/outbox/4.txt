@@ -1,0 +1,61 @@
+
+D:\Nexus-Trading-System-MT5_CLEAN>cd /d D:\Nexus-Trading-System-MT5_CLEAN && git pull origin main && .venv\Scripts\python.exe scripts\verify_after_restart.py
+remote: Enumerating objects: 15, done.
+remote: Counting objects: 100% (15/15), done.
+remote: Compressing objects: 100% (7/7), done.
+remote: Total 10 (delta 5), reused 4 (delta 2), pack-reused 0 (from 0)
+Unpacking objects: 100% (10/10), 5.06 KiB | 2.00 KiB/s, done.
+From https://github.com/radwanmk123/Nexus-Trading-System-MT5_CLEAN
+ * branch            main       -> FETCH_HEAD
+   dcd5393..2e71aaa  main       -> origin/main
+Updating dcd5393..2e71aaa
+Fast-forward
+ reports/reports/outbox/3.txt    |  97 +++++++++++++++++++
+ scripts/verify_after_restart.py | 209 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 306 insertions(+)
+ create mode 100644 reports/reports/outbox/3.txt
+ create mode 100644 scripts/verify_after_restart.py
+==============================================================
+  NEXUS - POST-RESTART VERIFICATION
+  SL/TP calibration + profit_factor fixes
+==============================================================
+
+[1/5] Are the three fix commits in your history?
+      HEAD = 2e71aaa
+      [OK]   dd3c351  SL/TP calibration + profit_factor undefined
+      [OK]   b418d4a  /comparison zero-pnl crash fix
+      [OK]   dcd5393  dashboard null-profit_factor crash fix
+
+[2/5] nexus-ml listening on 9003?
+      GET /health -> 200
+      [OK]   service is up
+
+[3/5] Are the NEW SL/TP limits live?
+      mode    : scalping
+      session : NEW_YORK
+      sl_range: 100.0-1200.0
+      tp_range: 200.0-2400.0
+      [OK]   new limits are active
+
+[4/5] Does /comparison survive a zero/no-pnl trade? (was 500)
+      GET /api/traders/comparison -> 200
+      [OK]   no crash
+      best_model: GenAI Agents
+      GenAI Agents                   PF=0.0                          WR=0.0     trades=0
+      ML (XGB+LGB)                   PF=undefined (no losing trades) WR=1.0     trades=1
+      Deep Learning (Transformer)    PF=0.0                          WR=0.0     trades=0
+      Reinforcement Learning (PPO)   PF=0.0                          WR=0.0     trades=0
+      note: PF showing 'undefined' is CORRECT, not a bug.
+
+[5/5] Dashboard on 3100?
+      GET / -> 307
+      [OK]   dashboard is up (HTTP 307 redirect - normal for Next.js)
+
+==============================================================
+  RESULT: ALL CHECKS PASSED
+
+  NOTE: live signals still use OLD SL/TP until you retrain.
+  Next: python scripts\build_dataset.py  then retrain.
+==============================================================
+
+D:\Nexus-Trading-System-MT5_CLEAN>
