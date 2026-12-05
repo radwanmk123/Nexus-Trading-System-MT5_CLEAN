@@ -625,7 +625,19 @@ async def _accumulate_training_history(symbol: str, timeframe: str, msg_id: str,
         labeled = dict(pending)
         labeled["label"] = 1 if close > pending["close"] else 0
         labeled["future_close"] = close
-        labeled["horizon_bars"] = 1
+        # F1902 (2026-12-04): الرقم السابق كان ثابتاً 1 لأي زوج شموع، حتى
+        # لو جاءت الشمعة التالية بعد فجوة ساعات (انقطاع، عطلة، إعادة تشغيل).
+        # الآن يُحسب من زمن الشمعتين الفعليين ÷ الإطار الزمني، ويُسجَّل
+        # صراحةً أي انحراف عن 1 لأنه يعني أن هذا السجل ليس هدفاً بارة واحدة.
+        pending_ts = pending.get("bar_timestamp") or pending.get("timestamp")
+        actual_bars = _bars_between(pending_ts, ts, timeframe)
+        labeled["horizon_bars"] = actual_bars
+        if actual_bars != 1:
+            labeled["horizon_anomaly"] = True
+            logger.warning(
+                "label.horizon_anomaly %s %s: %s bars between %s and %s",
+                symbol, timeframe, actual_bars, pending_ts, ts,
+            )
         record = json.dumps(labeled)
         await _redis.rpush(history_key, record)
         await _redis.ltrim(history_key, -10000, -1)
@@ -640,6 +652,51 @@ async def _accumulate_training_history(symbol: str, timeframe: str, msg_id: str,
         "bar_id": rec_bar_id or str(raw.get("bar_timestamp", "")),
         "bar_timestamp": str(raw.get("bar_timestamp", "") or ts),
     }
+
+
+_TF_MINUTES = {
+    "M1": 1, "M5": 5, "M15": 15, "M30": 30,
+    "H1": 60, "H4": 240, "D1": 1440,
+}
+
+
+def _bars_between(ts_from: Any, ts_to: Any, timeframe: str) -> int:
+    """عدد الشموع الفعلي بين طابعين زمنيين حسب الإطار (F1902).
+
+    الشمعة التالية الطبيعية = 1. أي رقم آخر يعني فجوة في البيانات، وهذا
+    يجب ألا يُسجَّل كأنه هدف بارة واحدة.
+    """
+    minutes = _TF_MINUTES.get(str(timeframe).upper(), 0)
+    if not minutes:
+        return 1
+    try:
+        a = _parse_ts(ts_from)
+        b = _parse_ts(ts_to)
+        if a is None or b is None:
+            return 1
+        delta = abs((b - a).total_seconds()) / 60.0
+        return max(1, int(round(delta / minutes)))
+    except Exception:
+        return 1
+
+
+def _parse_ts(value: Any) -> datetime | None:
+    """يقبل ISO string أو epoch أو datetime — ويعيد UTC دائماً."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, (int, float)):
+        v = float(value)
+        if v > 1e11:  # milliseconds
+            v /= 1000.0
+        return datetime.fromtimestamp(v, tz=timezone.utc)
+    text = str(value).strip().replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 def _is_float(v: str) -> bool:

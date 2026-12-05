@@ -78,6 +78,130 @@ def load_candles(db_path: str, symbol: str, timeframe: str) -> pd.DataFrame:
     return df
 
 
+def _attach_cross_asset_history(feats: "pd.DataFrame") -> dict[str, object]:
+    """يبني خصائص cross-asset من سلاسل تاريخية حقيقية بلا تسريب مستقبلي (TR-09).
+
+    قواعد صارمة:
+      - الإسناد **as-of للخلف فقط**: كل شمعة تأخذ آخر قيمة يومية معروفة
+        قبل أو عند تاريخها. لا ``bfill`` ولا أي استخدام لقيمة لاحقة.
+      - الأعمدة المشتقة (تغيّر 5 أيام، RSI، ميل، ارتباط) تُحسب على السلسلة
+        اليومية أولاً ثم تُسند — أي أنها متاحة زمنياً وقت الشمعة.
+      - إن غابت سلسلة كاملة، تُملأ أعمدتها صفراً **ويُعلن ذلك** في
+        ``filled_zero`` بدل الملء الصامت.
+
+    يعيد قاموس جودة يُسجَّل في ``quality_report`` الخاص بالـDataset.
+    """
+    import numpy as np
+    import pandas as pd
+
+    from services.nexus_features.cross_asset import fetch_historical_series
+
+    dxy = fetch_historical_series("DXY")
+    us10y = fetch_historical_series("US10Y")
+    quality: dict[str, object] = {
+        "source": "yfinance", "filled_zero": [],
+        "dxy_days": int(len(dxy)) if dxy is not None else 0,
+        "us10y_days": int(len(us10y)) if us10y is not None else 0,
+        "lookahead": "none (backward as-of only)",
+    }
+
+    ts = pd.to_datetime(feats["timestamp"], utc=True)
+    bars = pd.DataFrame({"timestamp": ts})
+    bars["_date"] = ts.dt.floor("D")
+
+    def _daily_features(series: "pd.Series | None", prefix: str) -> "pd.DataFrame":
+        if series is None or len(series) < 6:
+            return pd.DataFrame()
+        s = series.sort_index()
+        s.index = pd.to_datetime(s.index, utc=True)
+        # تجميع يومي: آخر قيمة في اليوم
+        daily = s.groupby(s.index.floor("D")).last()
+        out = pd.DataFrame(index=daily.index)
+        out[f"{prefix}_level"] = daily.astype(float)
+        out[f"{prefix}_change_5d"] = daily.pct_change(5) * 100.0
+        # RSI(14) على الإغلاقات اليومية
+        delta = daily.diff()
+        gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+        loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+        rs = gain / loss.replace(0, np.nan)
+        out[f"{prefix}_rsi_14"] = (100 - 100 / (1 + rs)).fillna(50.0)
+        # ميل: (آخر قيمة - متوسط 20 يوماً) / متوسط 20
+        ma20 = daily.rolling(20, min_periods=5).mean()
+        out[f"{prefix}_trend_score"] = ((daily - ma20) / ma20.replace(0, np.nan)).fillna(0.0)
+        return out.dropna(subset=[f"{prefix}_level"])
+
+    dxy_feat = _daily_features(dxy, "dxy")
+    us_feat = _daily_features(us10y, "us10y")
+
+    def _assign(frame: "pd.DataFrame", col: str, daily_col: str) -> bool:
+        """إسناد as-of للخلف: آخر قيمة يومية <= تاريخ الشمعة."""
+        if frame.empty or daily_col not in frame.columns:
+            return False
+        aligned = frame[[daily_col]].reindex(
+            frame.index.union(bars["_date"].unique())
+        ).sort_index().ffill().reindex(bars["_date"].to_numpy())
+        values = aligned[daily_col].to_numpy()
+        if not np.isfinite(values).any():
+            return False
+        # أول أيام لا قيمة سابقة لها: تبقى NaN ثم تُصفَّر ويُعلن ذلك
+        feats[col] = values
+        return True
+
+    if not dxy_feat.empty:
+        for col in ("dxy_level", "dxy_change_5d", "dxy_rsi_14", "dxy_trend_score"):
+            _assign(dxy_feat, col, col)
+    else:
+        quality["filled_zero"] += ["dxy_level", "dxy_change_5d", "dxy_rsi_14", "dxy_trend_score"]
+
+    if not us_feat.empty:
+        for col in ("us10y_level", "us10y_change_5d"):
+            _assign(us_feat, col, col)
+    else:
+        quality["filled_zero"] += ["us10y_level", "us10y_change_5d"]
+
+    # gold_dxy_divergence / corr_gold_dxy_20 / cross_asset_signal_pts
+    if "dxy_change_5d" in feats.columns and "dxy_level" in feats.columns:
+        gold_ret5 = feats["close"].pct_change(5) * 100.0
+        dxy_ret5 = pd.to_numeric(feats["dxy_change_5d"], errors="coerce")
+        # divergence: +1 عندما يتحركان في اتجاهين مختلفين (علاقة عكسية طبيعية)
+        feats["gold_dxy_divergence"] = np.where(
+            np.sign(gold_ret5.fillna(0)) * np.sign(dxy_ret5.fillna(0)) < 0, 1.0, -1.0
+        )
+        # ارتباط متحرك 20 شمعة بين عائد الذهب وعائد مؤشر الدولار
+        feats["corr_gold_dxy_20"] = (
+            gold_ret5.rolling(20, min_periods=10).corr(dxy_ret5)
+        ).fillna(0.0)
+        # نقاط إشارة مركّبة: اتجاه الدولار + عائده
+        us_ret5 = pd.to_numeric(
+            feats["us10y_change_5d"] if "us10y_change_5d" in feats.columns else np.nan,
+            errors="coerce",
+        )
+        if not isinstance(us_ret5, pd.Series):
+            us_ret5 = pd.Series(np.nan, index=feats.index)
+        feats["cross_asset_signal_pts"] = (
+            (-np.sign(dxy_ret5.fillna(0)) * 2.0)
+            + np.sign(-us_ret5.astype(float).fillna(0.0))
+        )
+    else:
+        quality["filled_zero"] += ["gold_dxy_divergence", "corr_gold_dxy_20",
+                                   "cross_asset_signal_pts"]
+
+    # التقاط أي عمود بقي بلا قيمة فعلية
+    for col in ("dxy_level", "dxy_change_5d", "dxy_rsi_14", "dxy_trend_score",
+                "us10y_level", "us10y_change_5d", "gold_dxy_divergence",
+                "corr_gold_dxy_20", "cross_asset_signal_pts"):
+        if col in feats.columns:
+            non_null = int(pd.to_numeric(feats[col], errors="coerce").notna().sum())
+            quality[f"{col}_non_null"] = non_null
+            if non_null == 0 and col not in quality["filled_zero"]:
+                quality["filled_zero"].append(col)
+
+    quality["coverage"] = round(
+        1.0 - len(quality["filled_zero"]) / 9.0, 3
+    )
+    return quality
+
+
 def build_dataset(symbol: str, timeframe: str, db_path: str,
                   feature_names: list[str], horizon: int,
                   label_mode: str = "future1",
@@ -111,10 +235,9 @@ def build_dataset(symbol: str, timeframe: str, db_path: str,
 
     feats = calculate_all(df.copy())
 
-    # FIX (2026-11-22): محاذاة المخطط الحي (40 ميزة من /api/features XAUUSD M5).
-    # - قابلة للحساب تاريخياً بنفس دوال الإنتاج: atr_14, atr_normalized, tick_imbalance.
-    # - بلا تاريخ متاح (سياق cross-asset DXY/US10Y + trend composite لكل شمعة):
-    #   تُملأ 0.0 حتى تبقى أعمدة المخطط موحّدة مع التشغيل الحي — تعامَل كإشارة صامتة.
+    # محاذاة المخطط الحي (40 ميزة من /api/features XAUUSD M5).
+    # - atr_14, atr_normalized, tick_imbalance: تُحسب تاريخياً بنفس دوال الإنتاج.
+    # - cross-asset (DXY/US10Y): تُجلب لها **سلاسل تاريخية حقيقية** (TR-09).
     from services.nexus_features.volatility import calculate_atr_normalized
     feats["atr_14"] = feats["atr"] if "atr" in feats.columns else 0.0
     feats["atr_normalized"] = calculate_atr_normalized(feats)
@@ -124,14 +247,41 @@ def build_dataset(symbol: str, timeframe: str, db_path: str,
         feats[f"tick_imbalance_{_w}"] = (
             _buy_vol.rolling(_w).sum() / _vol_sum.where(_vol_sum > 0, other=np.nan)
         ).fillna(0.5)
-    for _c in (
-        "trend_strength", "trend_score",
+    # ── TR-09 (2026-12-04): cross-asset ببيانات تاريخية حقيقية ─────────────
+    #
+    # الخلل السابق: هذه الـ11 ميزة كانت تُملأ 0.0 في التدريب، ثم يستقبل
+    # النموذج **قيمها الحقيقية** في التشغيل الحي. النموذج يتعلّم «إشارة
+    # صامتة» ثم يُخدم بمتغيّر فعّال — انحراف توزيع صريح بين التدريب والخدمة.
+    #
+    # الآن: تُبنى من سلسلة تاريخية يومية لمؤشر الدولار وعائد 10 سنوات،
+    # وتُسند للشموع بلا تسريب مستقبلي (as-of للخلف فقط).
+    CROSS_ASSET_COLS = (
         "dxy_level", "dxy_change_5d", "dxy_rsi_14", "dxy_trend_score",
         "us10y_level", "us10y_change_5d",
         "gold_dxy_divergence", "corr_gold_dxy_20", "cross_asset_signal_pts",
-    ):
+    )
+    _cross_quality = {"source": "unavailable", "filled_zero": []}
+    try:
+        _cross_quality = _attach_cross_asset_history(feats)
+    except Exception as exc:  # لا نُسقط البناء — لكن نُعلن الفشل بوضوح
+        print(f"تحذير TR-09: تعذّر بناء تاريخ cross-asset: {exc}")
+        _cross_quality = {"source": "error", "error": str(exc),
+                          "filled_zero": list(CROSS_ASSET_COLS)}
+
+    # trend composite لا يتبع cross-asset: يُشتق من شموع الذهب نفسها.
+    for _c in ("trend_strength", "trend_score"):
         if _c not in feats.columns:
             feats[_c] = 0.0
+    for _c in CROSS_ASSET_COLS:
+        if _c not in feats.columns:
+            feats[_c] = 0.0
+            if _c not in _cross_quality["filled_zero"]:
+                _cross_quality["filled_zero"].append(_c)
+    if _cross_quality["filled_zero"]:
+        print(
+            "تحذير TR-09: ميزات cross-asset بلا تاريخ (ستُملأ صفراً): "
+            + ", ".join(_cross_quality["filled_zero"])
+        )
     # الميزات المضافة لاحقاً (سبريد/تقويم) تُحسب أسفل — لا تُدرج في هذا الفحص
     later_added = {"spread_real", "eco_min_to_next_high", "eco_surprise_last24h", "eco_events_24h_back"}
     missing = [c for c in feature_names if c not in feats.columns and c not in later_added]

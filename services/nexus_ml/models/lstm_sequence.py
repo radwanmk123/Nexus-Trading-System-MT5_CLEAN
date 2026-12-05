@@ -20,6 +20,10 @@ from services.nexus_ml.dataset_gate import guard  # noqa: E402 — P0: حارس 
 
 logger = logging.getLogger(__name__)
 
+
+class ModelContractError(RuntimeError):
+    """انتهاك عقد بين النموذج المحفوظ وطريقة خدمته (F1924/F1925)."""
+
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 DEFAULT_HPARAMS: dict[str, Any] = {
@@ -98,11 +102,16 @@ class LSTMSequenceModel:
         # model collapses to a constant p_up≈0.488 (always DOWN).
         self._feature_mean: np.ndarray | None = None
         self._feature_std: np.ndarray | None = None
+        # F1924: True فقط إذا ثبت أن النقطة المحمّلة تحمل scaler مطابقاً.
+        self._scaler_verified: bool = False
 
     def _scale(self, values: np.ndarray) -> np.ndarray:
-        """Apply the training-fitted scaler; legacy checkpoints stay raw."""
+        """يطبّق الـscaler المُدرَّب عليه. يفشل صراحةً بدل العمل ببيانات خام."""
         if self._feature_mean is None or self._feature_std is None:
-            return values
+            raise ModelContractError(
+                "SCALER_MISSING: لا يمكن الاستدلال قبل تثبيت scaler التدريب "
+                "(F1924). درّب النموذج أو حمّل نقطة تحقق تحمل feature_mean/feature_std."
+            )
         return (values - self._feature_mean) / self._feature_std
 
     # ── Training ──────────────────────────────────────────────────────────
@@ -121,12 +130,25 @@ class LSTMSequenceModel:
         assert X.ndim == 3, "X must be (N, seq_len, n_features)"
         self._input_size = X.shape[2]
 
-        # T-schedule: val_split=0 يعني «لا تحقق داخلي» — الطيّة الخارجية
-        # (المفصولة بفجوة) هي التي تُقيّم عبر evaluate(). لا نقتطع ذيل train.
-        use_internal_val = val_split > 0 and int(len(X) * (1 - val_split)) < len(X)
-        split = int(len(X) * (1 - val_split)) if use_internal_val else len(X)
-        X_train, X_val = X[:split], X[split:]
-        y_train, y_val = y[:split], y[split:]
+        # TR-07/F1923 (2026-12-04): حذف التحقق الداخلي تماماً.
+        #
+        # الخلل: التحقق الداخلي كان يقتطع **ذيل نفس نوافذ التسلسل** التي
+        # يدرّب عليها النموذج. التسلسلات المتجاورة تتشارك seq_len-1 صفاً،
+        # فآخر نافذة تدريب تتقاطع مع أول نافذة تحقق بـ 19 صفاً من أصل 20
+        # — أي أن "التحقق" يكاد يكون بيانات تدريب.
+        #
+        # القرار: لا تحقق داخلي أبداً. التقييم يأتي حصراً من ``evaluate()``
+        # على طيّة تحقق/اختبار خارجية مفصولة بفجوة (walk-forward).
+        if val_split and val_split > 0:
+            logger.info(
+                "LSTM: تم تجاهل val_split=%.2f — التقييم عبر evaluate() على "
+                "طيّة خارجية فقط (TR-07: التحقق الداخلي يتقاطع مع التدريب).",
+                val_split,
+            )
+        use_internal_val = False
+        split = len(X)
+        X_train, X_val = X, X[:0]
+        y_train, y_val = y, y[:0]
 
         # Fit on TRAIN windows only — validation and live sequences must not leak.
         self._feature_mean = X_train.mean(axis=(0, 1)).astype(np.float32)
@@ -342,7 +364,17 @@ class LSTMSequenceModel:
 
         return str(path)
 
-    def load(self, path: str | Path) -> None:
+    def load(self, path: str | Path, allow_legacy: bool = False) -> None:
+        """يحمّل نقطة تحقق مع الـscaler الخاص بها.
+
+        F1924 (2026-12-04): نقطة تحقق بلا ``feature_mean``/``feature_std``
+        تعني أن النموذج دُرِّب على بيانات مُطبَّعة وسيُخدَم ببيانات خام —
+        تنبؤات غير موثوقة **بصمت**. الأسوأ أن النموذج يبدو سليماً لأن
+        ``predict`` لا يفشل، فقط يعطي أرقاماً خاطئة.
+
+        السلوك الجديد: الرفض الصريح. ``allow_legacy=True`` للمقارنة
+        التاريخية فقط، ويُسجَّل تحذير عالٍ عندها.
+        """
         path = Path(path)
         if not path.exists():
             raise FileNotFoundError(f"No checkpoint at {path}")
@@ -350,9 +382,23 @@ class LSTMSequenceModel:
         self.hp = checkpoint["hparams"]
         self._input_size = checkpoint["input_size"]
         self._train_metrics = checkpoint.get("train_metrics", {})
-        # Legacy checkpoints have no scaler: keep raw inputs for compatibility.
-        self._feature_mean = checkpoint.get("feature_mean")
-        self._feature_std = checkpoint.get("feature_std")
+        mean = checkpoint.get("feature_mean")
+        std = checkpoint.get("feature_std")
+        if mean is None or std is None:
+            if not allow_legacy:
+                raise ModelContractError(
+                    f"CHECKPOINT_WITHOUT_SCALER: {path} دُرِّب ببيانات مُطبَّعة "
+                    "لكنه لا يحمل feature_mean/feature_std. تحميله يعني "
+                    "الاستدلال على بيانات خام => تنبؤات خاطئة بصمت. "
+                    "أعد تدريب النموذج، أو استخدم allow_legacy=True للمقارنة فقط."
+                )
+            logger.warning(
+                "LEGACY CHECKPOINT WITHOUT SCALER loaded from %s — predictions "
+                "from raw inputs are not trustworthy (F1924).", path,
+            )
+        self._feature_mean = mean
+        self._feature_std = std
+        self._scaler_verified = mean is not None and std is not None
 
         self._net = _LSTMAttentionNet(
             input_size=self._input_size,

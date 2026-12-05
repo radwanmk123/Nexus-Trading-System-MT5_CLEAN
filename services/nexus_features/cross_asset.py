@@ -66,6 +66,54 @@ async def _fetch_from_redis(symbol: str, r) -> dict[str, Any] | None:
     return None
 
 
+def fetch_historical_series(
+    symbol: str, limit: int | None = None, period: str = "5y",
+) -> "pd.Series | None":
+    """يجلب **سلسلة تاريخية** يومية لمؤشر (DXY/TNX) — للتدريب لا للحي (TR-09).
+
+    الخلل الذي يعالجه: الباني كان يملأ خصائص cross-asset بالأصفار لأن الدوال
+    هنا تُعيد أحدث قيمة واحدة. النتيجة أن النموذج يتدرّب على «إشارة صامتة»
+    ثم يستقبل في التشغيل الحي قيمة حقيقية — أي أن توزيع التدريب يختلف عن
+    توزيع الخدمة لميزات تُستخدم فعلاً في القرار.
+
+    ``limit`` = آخر N نقطة (None = الكل). يعيد Series مفهرسة بالتاريخ اليومي
+    بتوقيت UTC، أو None إذا لم تكن البيانات متاحة.
+    """
+    try:
+        import pandas as pd
+        import yfinance as yf
+    except ImportError:
+        logger.warning(
+            "cross_asset: yfinance غير مثبت — لا يمكن بناء تاريخ cross-asset "
+            "(سيُسجَّل ذلك في تقرير جودة الميزات بدل الملء الصامت بالأصفار)."
+        )
+        return None
+
+    ticker = _YF_TICKERS.get(symbol, symbol)
+    try:
+        df = yf.download(
+            ticker, period=period, interval="1d", progress=False,
+            auto_adjust=True,
+        )
+    except Exception as exc:
+        logger.warning("cross_asset: فشل جلب تاريخ %s: %s", ticker, exc)
+        return None
+    if df is None or len(df) < 6:
+        return None
+
+    close = df["Close"]
+    if hasattr(close, "columns"):  # yfinance يعيد DataFrame متعدد الأعمدة
+        close = close.iloc[:, 0]
+    series = pd.Series(
+        close.to_numpy(dtype="float64"),
+        index=pd.to_datetime(df.index, utc=True),
+        name=symbol,
+    ).dropna()
+    if limit:
+        series = series.tail(int(limit))
+    return series
+
+
 def _fetch_from_yfinance(symbol: str, period: str = "30d") -> dict[str, Any] | None:
     try:
         import yfinance as yf  # optional dependency

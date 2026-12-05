@@ -200,9 +200,27 @@ class DLTrader(BaseModelTrader):
             logger.warning("Not enough sequences for training: %d", len(raw_sequences))
             return {"error": 1.0, "n_sequences": len(raw_sequences)}
 
-        # F-03: 80/20 chronological split at the sequence level (no random_split).
-        n_train = int(len(raw_sequences) * 0.8)
-        seq_train_raw, seq_val_raw = raw_sequences[:n_train], raw_sequences[n_train:]
+        # F-03/F1935 (2026-12-04): تقسيم زمني 80/20 **بفجوة**.
+        # الخلل السابق: ``n_train`` يقسم فوراً بلا فجوة، لكن كل تسلسل يحمل
+        # تسمية الشمعة i (هدف الشمعة التي بعد آخر شمعة داخله). فتسلسل
+        # التحقق الأول يبدأ عند i=n_train ونافذته [n_train-seq_len, n_train)
+        # — أي أن آخر seq_len صفاً من نافذته كانت داخل مجموعة التدريب.
+        # الآن: نُسقط ``seq_len`` تسلسلاً عند الحد، مطابقةً لعقد الباني
+        # (split_gap = label_horizon + seq_len).
+        gap = int(getattr(self, "seq_len", 0) or 0)
+        n_train_raw = int(len(raw_sequences) * 0.8)
+        n_train = max(1, n_train_raw - gap)
+        seq_train_raw = raw_sequences[:n_train]
+        seq_val_raw = raw_sequences[n_train + gap:]
+        if len(seq_val_raw) == 0:
+            # لا تكفي البيانات لتحقق مستقل بعد الفجوة — نرفض بدل تدريب بلا
+            # تقييم صادق.
+            logger.warning(
+                "DL: لا تكفي التسلسلات لتحقق مستقل بعد فجوة %d (train=%d, total=%d)",
+                gap, n_train, len(raw_sequences),
+            )
+            return {"error": 1.0, "reason": "no_independent_validation",
+                    "n_sequences": len(raw_sequences), "gap": gap}
 
         # F-03: scaler fitted on TRAIN slice ONLY.
         flat_train = seq_train_raw.reshape(-1, seq_train_raw.shape[-1])
@@ -214,9 +232,12 @@ class DLTrader(BaseModelTrader):
 
         # Labels: 0=DOWN, 2=UP (class 1=NO_TRADE unused in training intentionally).
         cls_labels = np.where(labels == 1, 2, 0)
-        y_train, y_val = cls_labels[:n_train], cls_labels[n_train:]
-        sl_train, sl_val = sl_targets[:n_train], sl_targets[n_train:]
-        tp_train, tp_val = tp_targets[:n_train], tp_targets[n_train:]
+        y_train = cls_labels[:n_train]
+        y_val = cls_labels[n_train + gap:]
+        sl_train = sl_targets[:n_train]
+        sl_val = sl_targets[n_train + gap:]
+        tp_train = tp_targets[:n_train]
+        tp_val = tp_targets[n_train + gap:]
 
         # T5: per-sample weights (bar=1.0, recency=2.0, outcome=5.0) — no row
         # duplication anywhere; weights follow their samples through all splits.
