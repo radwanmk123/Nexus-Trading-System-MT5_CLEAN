@@ -1795,7 +1795,13 @@ def _get_genai_performance() -> dict[str, Any]:
         total = len(trades)
         gross_win = sum(max(0.0, t.pnl_usd) for t in trades)
         gross_loss = abs(sum(min(0.0, t.pnl_usd) for t in trades))
-        pf = gross_win / gross_loss if gross_loss > 0 else (gross_win if gross_win > 0 else 0.0)
+        # F-profit_factor (2026-12-04): بلا خسائر، النسبة غير معرَّفة.
+        # الكود السابق كان يُعيد gross_win نفسه (مثلاً 37.5) كأنه "نسبة"
+        # ربح/خسارة، فيظهر رقم مخترع على لوحة المقارنة بجوار نماذج أخرى.
+        pf = (
+            gross_win / gross_loss if gross_loss > 0
+            else (None if gross_win > 0 else 0.0)
+        )
         equity = 0.0
         curve: list[float] = []
         for t in trades:
@@ -1810,7 +1816,10 @@ def _get_genai_performance() -> dict[str, Any]:
 
         base.update({
             "win_rate": len(wins) / total if total else 0.0,
-            "profit_factor": round(pf, 2),
+            "profit_factor": None if pf is None else round(pf, 2),
+            "profit_factor_basis": (
+                "undefined_no_losses" if pf is None else "computed"
+            ),
             "total_trades": total,
             "total_return": round(equity, 2),
             "max_drawdown": round(max_dd, 2),

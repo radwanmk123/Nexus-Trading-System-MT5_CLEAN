@@ -85,6 +85,30 @@ def sharpe_sortino(curve: Iterable[float]) -> tuple[float, float]:
     return _finite(sharpe), _finite(sortino)
 
 
+def _profit_factor(wins: list[float], losses: list[float], n: int) -> float | None:
+    """نسبة الربح إلى الخسارة — أو None عندما تكون غير معرَّفة رياضياً.
+
+    None تعني "لا يمكن الحكم" ولا يجوز عرضها كصفر (صفر = أداء كارثي).
+    """
+    gross_loss = abs(sum(losses))
+    if gross_loss > 0:
+        return round(sum(wins) / gross_loss, 4)
+    if wins:
+        return None          # ربح بلا خسارة => غير معرَّف، لا لانهائي ولا صفر
+    return 0.0               # لا صفقات، أو كلها خاسرة بلا أي ربح
+
+
+def _profit_factor_basis(wins: list[float], losses: list[float], n: int) -> str:
+    """سبب القيمة — حتى لا يُقرأ None أو 0.0 خطأً في اللوحة."""
+    if n == 0:
+        return "no_closed_trades"
+    if abs(sum(losses)) > 0:
+        return "computed"
+    if wins:
+        return "undefined_no_losses"
+    return "undefined_no_pnl"
+
+
 def compute_live_metrics(
     all_trades: Iterable[dict[str, Any]],
     model_type: str,
@@ -113,8 +137,13 @@ def compute_live_metrics(
     sharpe, sortino = sharpe_sortino(curve)
     drawdown = max_drawdown_fraction(curve)
 
+    # F-profit_factor (2026-12-04): ثلاث سلال، لا اثنتان.
+    # القسمة على sum(losses) كانت تنفجر (ZeroDivisionError) كلما كان مجموع
+    # "الخسائر" صفراً — أي صفقة بـ pnl_usd = 0 أو NULL (و_finite تحوّل NULL
+    # إلى 0.0) كانت تُصنَّف خسارةً بمبلغ صفر، فيسقط /comparison كاملاً بـ500.
     wins = [p for p in pnls if p > 0]
-    losses = [p for p in pnls if p <= 0]
+    losses = [p for p in pnls if p < 0]
+    flat = [p for p in pnls if p == 0]
     win_pips = [
         _finite(t.get("pnl_pips"))
         for t, p in zip(trades, pnls)
@@ -143,14 +172,10 @@ def compute_live_metrics(
         # F-profit_factor (2026-12-04): بلا خسائر، الربح/الخسارة غير معرَّف —
         # لا صفر. المعروض كان 0.0 مع win_rate=1.0 وصفقة رابحة واحدة، فيبدو
         # كأداء كارثي وهو في الحقيقة "لا بيانات كافية". None يُميّز الحالتين.
-        "profit_factor": (
-            round(sum(wins) / abs(sum(losses)), 4) if losses
-            else (None if wins else 0.0)
-        ),
-        "profit_factor_basis": (
-            "undefined_no_losses" if (wins and not losses)
-            else ("no_closed_trades" if not n else "computed")
-        ),
+        "profit_factor": _profit_factor(wins, losses, n),
+        "profit_factor_basis": _profit_factor_basis(wins, losses, n),
+        # شفافية: صفقات بصفر/بدون pnl لا تدخل النسبة ولا تُخفى من العدّ.
+        "flat_trades": len(flat),
         "sharpe_ratio": round(sharpe, 4),
         "sortino_ratio": round(sortino, 4),
         "max_drawdown": -round(drawdown, 6),
