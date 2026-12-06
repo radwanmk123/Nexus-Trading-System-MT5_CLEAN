@@ -14,6 +14,7 @@ from typing import Any
 import numpy as np
 
 from shared.asset_specs import get_asset_spec
+from shared.spread_reference import reference_spread_pips, spread_source
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +78,7 @@ class SLTPBacktester:
 
     def __init__(
         self,
-        spread_pips: float = 1.5,
+        spread_pips: float | None = None,
         pip_value: float = 0.0001,
         initial_capital: float = 10_000.0,
         risk_per_trade: float = 0.01,
@@ -87,7 +88,6 @@ class SLTPBacktester:
         bars_per_year: int = 252 * 24 * 12,  # M5 bars per year
         symbol: str = "XAUUSD",
     ) -> None:
-        self.spread_pips = spread_pips
         self.pip_value = pip_value
         self.initial_capital = initial_capital
         self.risk_per_trade = risk_per_trade
@@ -97,6 +97,23 @@ class SLTPBacktester:
         self.bars_per_year = bars_per_year
         self.symbol = symbol.upper().replace("/", "").replace(".", "")
         self._spec = get_asset_spec(self.symbol)
+        # 2026-12-06 (edge audit): التكلفة الافتراضية كانت 1.5 pip = 0.015
+        # USD/oz للذهب، أي 16.6x أقل من السبريد الحقيقي المقاس (0.2486).
+        # نشتقها من القياس بوحدة الـpip الخاصة بـAssetSpec، لأن ``_to_usd``
+        # يحوّل بـ``pip_value_usd`` المأخوذ من نفس الـspec.
+        if spread_pips is not None:
+            self.spread_pips = float(spread_pips)
+            self.spread_source = "explicit"
+        else:
+            self.spread_pips = reference_spread_pips(self.symbol)
+            self.spread_source = spread_source(self.symbol)
+            if abs(float(pip_value) - float(self._spec.pip_size)) > 1e-12:
+                logger.warning(
+                    "SLTPBacktester pip_value=%s differs from %s pip_size=%s; "
+                    "spread is derived from the spec pip, P&L conversion assumes "
+                    "they match.",
+                    pip_value, self.symbol, self._spec.pip_size,
+                )
         # USD value of ONE pip on ONE standard lot. XAUUSD is $1, not the
         # generic 100k-units forex value — using the latter made every gold
         # backtest report ~0% net PnL despite a positive profit factor.

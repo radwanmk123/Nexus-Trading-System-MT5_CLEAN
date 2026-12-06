@@ -17,8 +17,25 @@ from typing import Any
 import numpy as np
 
 from shared import runtime_settings
+from shared.spread_reference import reference_spread_pips
 
 logger = logging.getLogger(__name__)
+
+
+def _backtest_symbol() -> str:
+    """Symbol the backtest cost model should price.
+
+    ``STREAM_SYMBOLS`` is the deployment's own source of truth; the first
+    entry is the traded instrument. The literal fallback keeps unit tests and
+    imports working without any environment configured.
+    """
+    explicit = os.getenv("NEXUS_SYMBOL", "").strip()
+    if explicit:
+        return explicit
+    stream = os.getenv("STREAM_SYMBOLS", "").strip()
+    if stream:
+        return stream.split(",")[0].strip()
+    return "XAUUSD"
 
 
 class TradingMode(str, Enum):
@@ -189,8 +206,11 @@ def get_mode_config(mode: TradingMode) -> TradingModeConfig:
             genai_max_calls_per_hour=10,      # conservative for scalping
             genai_cooldown_sec=300,            # 5 min between calls
             genai_enabled=True,
-            # Backtester
-            bt_spread_pips=1.5,
+            # Backtester — التكلفة من السبريد الحقيقي المقاس (2026-12-06)
+            #
+            # كان: 1.5 pip = 0.015 USD/oz للذهب. الحقيقي المقاس من ملف التكتات
+            # = 0.2486 USD/oz (وسيط، 83M تكت) — أي 16.6x أقل → PF منتفخ.
+            bt_spread_pips=reference_spread_pips(_backtest_symbol()),
             bt_trailing_trigger_rr=1.2,
             bt_trailing_offset_pips=5.0,
             # Risk
@@ -232,8 +252,8 @@ def get_mode_config(mode: TradingMode) -> TradingModeConfig:
             genai_max_calls_per_hour=30,
             genai_cooldown_sec=60,
             genai_enabled=True,
-            # Backtester
-            bt_spread_pips=1.5,
+            # Backtester — نفس التكلفة الحقيقية المقاسة (انظر تعليق SCALPING).
+            bt_spread_pips=reference_spread_pips(_backtest_symbol()),
             bt_trailing_trigger_rr=1.5,
             bt_trailing_offset_pips=10.0,
             # Risk
@@ -445,8 +465,8 @@ def mtf_confirm_signal(
 
 
 def spread_filter_ok(
-    current_spread_pips: float,
-    avg_spread_pips: float,
+    current_spread_pips: float | None,
+    avg_spread_pips: float | None,
     config: TradingModeConfig,
     session: Session,
 ) -> tuple[bool, str]:
@@ -457,19 +477,27 @@ def spread_filter_ok(
     if not config.pre_signal_spread_filter:
         return True, "Spread filter disabled"
 
+    # 2026-12-06: a missing live tick must never pass as a 0 spread.
+    if current_spread_pips is None:
+        return False, "Spread unavailable (stale tick) — refusing to trade blind"
+
     sess_configs = SESSION_CONFIGS.get(config.mode, {})
     sess_cfg = sess_configs.get(session)
     tolerance = sess_cfg.spread_tolerance if sess_cfg else 2.0
 
+    avg_value = (
+        float(avg_spread_pips) if avg_spread_pips is not None
+        else float(config.max_spread_pips)
+    )
     max_allowed = min(
-        avg_spread_pips * tolerance,
+        avg_value * tolerance,
         config.max_spread_pips,
     )
 
     if current_spread_pips > max_allowed:
         return False, (
             f"Spread {current_spread_pips:.1f} > max {max_allowed:.1f} pips "
-            f"(avg={avg_spread_pips:.1f}, tolerance={tolerance}x, session={session.value})"
+            f"(avg={avg_value:.1f}, tolerance={tolerance}x, session={session.value})"
         )
 
     return True, f"Spread OK: {current_spread_pips:.1f} <= {max_allowed:.1f}"
@@ -599,7 +627,7 @@ def classify_trend_regime(features: dict[str, float]) -> str:
 def market_quality_gate(
     features: dict[str, float],
     *,
-    current_spread: float,
+    current_spread: float | None,
     avg_spread: float,
 ) -> tuple[bool, str]:
     """Reject low-quality conditions: dead/illiquid market or blown spread.
@@ -608,6 +636,10 @@ def market_quality_gate(
     gold). Instead we detect a *dead* market via near-zero volatility (ATR) and
     an abnormally wide spread relative to the move on offer.
     """
+    # 2026-12-06: unavailable spread (stale tick) is a quality failure too.
+    if current_spread is None:
+        return False, "spread unavailable (stale tick)"
+
     atr = float(features.get("atr_14", features.get("atr", 0)) or 0)
     atr_sma = float(features.get("atr_sma", features.get("atr_20_sma", atr)) or atr)
 

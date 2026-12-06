@@ -26,6 +26,7 @@ import numpy as np
 import structlog
 
 from shared.constants import SERVICE_PORTS
+from shared.spread_reference import reference_spread_pips
 
 from .registry import StrategyRecord
 
@@ -118,7 +119,7 @@ class StrategyEvaluator:
                 )
                 bars_per_year = 252 * 24 * 12 if timeframe == "M5" else 252 * 24 * 4
                 sltp_bt = SLTPBacktester(
-                    spread_pips=1.5,
+                    spread_pips=reference_spread_pips(symbol, unit_size=pip_val),
                     pip_value=pip_val,
                     initial_capital=10_000.0,
                     risk_per_trade=0.01,
@@ -137,7 +138,7 @@ class StrategyEvaluator:
             try:
                 from services.nexus_ml.backtester import SimpleBacktester
                 bt = SimpleBacktester(
-                    spread_pips=1.5,
+                    spread_pips=reference_spread_pips(symbol, unit_size=pip_val),
                     pip_value=pip_val,
                     initial_capital=10_000.0,
                     risk_per_trade=0.02,

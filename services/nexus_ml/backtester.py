@@ -13,6 +13,8 @@ from typing import Any
 
 import numpy as np
 
+from shared.spread_reference import reference_spread_pips
+
 logger = logging.getLogger(__name__)
 
 
@@ -65,14 +67,20 @@ class SimpleBacktester:
 
     def __init__(
         self,
-        spread_pips: float = 1.5,
+        spread_pips: float | None = None,
         pip_value: float = 0.0001,
         initial_capital: float = 10_000.0,
         risk_per_trade: float = 0.02,
         bars_per_year: int = 252 * 24,
         max_hold_bars: int = 60,
+        symbol: str = "XAUUSD",
     ) -> None:
-        self.spread_pips = spread_pips
+        # 2026-12-06 (edge audit): الافتراضي 1.5 pip كان يقلل تكلفة الذهب
+        # 16.6x مقابل السبريد المقاس (0.2486 USD/oz). القيمة الآن مشتقة.
+        self.spread_pips = (
+            float(spread_pips) if spread_pips is not None
+            else reference_spread_pips(symbol, unit_size=float(pip_value))
+        )
         self.pip_value = pip_value
         self.initial_capital = initial_capital
         self.risk_per_trade = risk_per_trade

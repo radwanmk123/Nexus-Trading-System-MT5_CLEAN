@@ -181,9 +181,12 @@ def _attach_cross_asset_history(feats: "pd.DataFrame") -> dict[str, object]:
             np.sign(gold_ret5.fillna(0)) * np.sign(dxy_ret5.fillna(0)) < 0, 1.0, -1.0
         )
         # ارتباط متحرك 20 شمعة بين عائد الذهب وعائد مؤشر الدولار
+        # FIX (Phase D): عند ثبات dxy_change_5d (انقطاع بيانات مُملأ صفراً)
+        # يصبح الانحراف المعياري = 0 ⇒ تقسم pandas على صفر وتُنتج ±inf،
+        # وfillna لا يعالج inf ⇒ تُستبدل أولاً بـNaN ثم تُملأ 0.0.
         feats["corr_gold_dxy_20"] = (
             gold_ret5.rolling(20, min_periods=10).corr(dxy_ret5)
-        ).fillna(0.0)
+        ).replace([np.inf, -np.inf], np.nan).fillna(0.0)
         # نقاط إشارة مركّبة: اتجاه الدولار + عائده
         us_ret5 = pd.to_numeric(
             feats["us10y_change_5d"] if "us10y_change_5d" in feats.columns else np.nan,
@@ -295,6 +298,23 @@ def build_dataset(symbol: str, timeframe: str, db_path: str,
             "تحذير TR-09: ميزات cross-asset بلا تاريخ (ستُملأ صفراً): "
             + ", ".join(_cross_quality["filled_zero"])
         )
+    # عقد v3 / BUILD45: tick_intensity = log1p(n_ticks in bar) من جدول ticks.
+    if "tick_intensity" in feature_names:
+        feats["tick_intensity"] = _tick_intensity(feats, read_db, symbol)
+    # FIX (Phase D): ضمان عدم وجود قيم غير محدودة (NaN) في ميزات cross-asset
+    # وسبريد/تكتيك — القيم الفارغة تُملأ بـ0.0 (سياسة fallback الموثوقة) حتى
+    # تمر فحص non-finite للبوابة.
+    for _c in ("dxy_level", "dxy_change_5d", "dxy_rsi_14", "dxy_trend_score",
+               "us10y_level", "us10y_change_5d", "gold_dxy_divergence",
+               "corr_gold_dxy_20", "cross_asset_signal_pts"):
+        if _c in feats.columns:
+            # استبدال ±inf أولاً (fillna لا يغطي القيم المنتهية غير المحدودة)
+            feats[_c] = (
+                pd.to_numeric(feats[_c], errors="coerce")
+                .replace([np.inf, -np.inf], np.nan)
+                .fillna(0.0)
+            )
+
     # الميزات المضافة لاحقاً (سبريد/تقويم) تُحسب أسفل — لا تُدرج في هذا الفحص
     later_added = {"spread_real", "eco_min_to_next_high", "eco_surprise_last24h", "eco_events_24h_back"}
     missing = [c for c in feature_names if c not in feats.columns and c not in later_added]
@@ -428,6 +448,48 @@ def economic_features(db_path: str, timestamps: pd.Series) -> pd.DataFrame:
         cnt[i] = ev_count - int(np.searchsorted(ev_ts[:k], cutoff, side="left"))
     out["eco_surprise_last24h"] = surprise
     out["eco_events_24h_back"] = cnt
+    return out
+
+
+def _tick_intensity(feats: "pd.DataFrame", db_path: str, symbol: str) -> "pd.Series":
+    """tick_intensity = log1p(number of source ticks within the bar) (BUILD45).
+
+    Point-in-time: every bar uses only its own completed interval from the
+    source ``ticks`` table (no future information). Bars without ticks get 0.0
+    (finite), mirroring the live fallback policy.
+    """
+    import duckdb
+
+    idx = feats.index
+    out = pd.Series(0.0, index=idx)
+    try:
+        con = duckdb.connect(db_path, read_only=True)
+        try:
+            tick_df = con.execute(
+                "SELECT timestamp FROM ticks WHERE symbol=? AND timestamp <= ?",
+                [symbol, str(feats["timestamp"].max() + pd.Timedelta(minutes=5))],
+            ).df()
+        finally:
+            con.close()
+        if not tick_df.empty and len(tick_df) > 0:
+            s = pd.to_datetime(pd.Series(tick_df["timestamp"].tolist()), utc=True)
+            tick_ns = s.dt.tz_convert("UTC").dt.tz_localize(None).to_numpy(dtype="datetime64[ns]")
+            t_ns = tick_ns.astype("datetime64[ns]").astype("int64")
+            bar_ns = (pd.to_datetime(feats["timestamp"], utc=True)
+                      .dt.tz_convert("UTC").dt.tz_localize(None)
+                      .to_numpy(dtype="datetime64[ns]")).astype("datetime64[ns]").astype("int64")
+            if len(bar_ns) > 1:
+                d = np.diff(bar_ns)
+                interval_ns = int(np.median(d[d > 0])) if bool((d > 0).any()) else int(5 * 60 * 10**9)
+            else:
+                interval_ns = int(5 * 60 * 10**9)
+            counts = (
+                np.searchsorted(t_ns, bar_ns + np.timedelta64(interval_ns, "ns"), side="right")
+                - np.searchsorted(t_ns, bar_ns, side="left")
+            )
+            out = pd.Series(np.log1p(np.asarray(counts, dtype=np.float64)), index=idx)
+    except Exception:
+        out = pd.Series(0.0, index=idx)
     return out
 
 

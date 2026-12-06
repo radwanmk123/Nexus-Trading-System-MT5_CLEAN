@@ -374,6 +374,22 @@ async def traders_status():
     )
 
 
+def _spread_from_features(features: dict[str, Any] | None) -> float | None:
+    """Live spread in price units, or None when the tick is stale/missing.
+
+    2026-12-06: nexus-features marks a missing tick with ``tick_stale=True``
+    and ``spread=None`` instead of a silent 0.0. Callers must treat None as
+    "do not trade", never as a free spread. ``float(None)`` would crash here,
+    so every extraction goes through this helper.
+    """
+    if not features or features.get("tick_stale"):
+        return None
+    raw = features.get("spread")
+    if raw is None:
+        raw = features.get("spread_pips")
+    return float(raw) if raw is not None else None
+
+
 @router.get("/predict/{symbol}", response_model=AllSignalsResponse)
 async def predict_all(symbol: str):
     """Get predictions from all traders for a symbol.
@@ -390,11 +406,12 @@ async def predict_all(symbol: str):
     cfg = get_current_config()
     session = detect_session(datetime.now(tz.utc).hour)
 
-    current_spread = float(features.get("spread", features.get("spread_pips", 0.0)))
-    avg_spread = float(features.get("avg_spread", current_spread or 1.0))
+    current_spread = _spread_from_features(features)
+    _avg_raw = features.get("avg_spread")
+    avg_spread = float(_avg_raw) if _avg_raw is not None else (current_spread or 1.0)
     tf_sel = await _resolve_dynamic_tf(
         features, session, cfg,
-        current_spread=current_spread, avg_spread=avg_spread,
+        current_spread=current_spread or 0.0, avg_spread=avg_spread,
     )
     features = await _get_latest_features(symbol, operational_tf=tf_sel.operational_tf) or features
     confirm_tfs = tf_sel.confirmation_tfs
@@ -417,8 +434,9 @@ async def predict_all(symbol: str):
         )
 
     # ── Spread pre-filter ──
-    current_spread = float(features.get("spread", features.get("spread_pips", 0.0)))
-    avg_spread = float(features.get("avg_spread", current_spread or 1.0))
+    current_spread = _spread_from_features(features)
+    _avg_raw = features.get("avg_spread")
+    avg_spread = float(_avg_raw) if _avg_raw is not None else (current_spread or 1.0)
     spread_ok_flag, spread_reason = spread_filter_ok(current_spread, avg_spread, cfg, session)
 
     if not spread_ok_flag:
@@ -503,6 +521,16 @@ async def predict_single(model_type: str, symbol: str):
     features = await _get_latest_features(symbol)
     if features is None:
         raise HTTPException(404, f"No cached features for {symbol}")
+
+    # 2026-12-06: stale tick ⇒ no prediction from a blind feature set.
+    if _spread_from_features(features) is None:
+        stale = TradeSignal(
+            model_type=model_type, model_name="StaleTick_Block",
+            symbol=symbol, direction="NO_TRADE", confidence=0.0,
+            spread_ok=False,
+            reasoning="Stale/missing tick — spread unavailable",
+        )
+        return _signal_to_response(stale)
 
     trader = _get_trader_by_type(model_type)
     signal = trader.predict(features, symbol)
@@ -1149,8 +1177,14 @@ async def _autonomous_cycle(
     if features_probe is None:
         return
 
-    current_spread = float(features_probe.get("spread", features_probe.get("spread_pips", 0.0)))
-    avg_spread = float(features_probe.get("avg_spread", current_spread or 1.0))
+    # Stale tick (spread unavailable) skips the cycle outright; a silent 0.0
+    # must never reach TF selection or the filter (2026-12-06).
+    current_spread = _spread_from_features(features_probe)
+    if current_spread is None:
+        logger.info("Autonomous ML SKIP %s — stale/missing tick (spread unavailable)", symbol)
+        return
+    _avg_raw = features_probe.get("avg_spread")
+    avg_spread = float(_avg_raw) if _avg_raw is not None else (current_spread or 1.0)
     tf_sel = await _resolve_dynamic_tf(
         features_probe, session, cfg,
         current_spread=current_spread, avg_spread=avg_spread,
@@ -2580,7 +2614,7 @@ async def _lifecycle_monitor() -> None:
                     rsi = float((features or {}).get("rsi", 50.0))
                     adx = float((features or {}).get("adx", 25.0))
                     macd_h = float((features or {}).get("macd_histogram", 0.0))
-                    spread = float((features or {}).get("spread_pips", 1.5))
+                    spread = float((features or {}).get("spread_pips") or 1.5)
 
                     # Get MTF alignment from Redis
                     mtf_raw = await r.get(f"nexus:mtf:{symbol}")

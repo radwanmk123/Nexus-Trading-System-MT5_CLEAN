@@ -113,8 +113,31 @@ def _inspect_dataset(db_path: str, dataset_id: str) -> dict:
 
         # الترتيب الفيزيائي للأعمدة = ترتيب feature_names وقت البناء
         # (ALTER TABLE يضيفها بالتسلسل). الفرز الأبجدي كان يُغيّر الهاش.
+        # FIX (Phase D): الجدول مشترك بين datasets بأمتعة مختلفة، وSELECT *
+        # يُعيد الاتحاد دائماً بغضّظر عن الصفوف. المعيار الصحيح: عمود f_*
+        # «مملوء» لهذا الـdataset = له قيمة غير NULL في صفوفه (الأعمدة
+        # خارج عقد البناء تُدرجت NULL عند الإدراج الصريح).
         all_cols = [r[0] for r in con.execute("DESCRIBE training_dataset").fetchall()]
-        fcols = [c[2:] for c in all_cols if str(c).startswith("f_")]
+        fcols = []
+        for c in all_cols:
+            if not str(c).startswith("f_"):
+                continue
+            n_filled = con.execute(
+                f'SELECT COUNT("{c}") FROM training_dataset WHERE dataset_id=?',
+                [dataset_id],
+            ).fetchone()[0]
+            if n_filled:
+                fcols.append(str(c)[2:])
+        # الترتيب الفيزيائي لا يكفي: الجدول مشترك وأعمدة eco_* أُضيفت قبل هذا
+        # الـdataset ⇒ موضعها الفيزيائي يسبق مواضعها في عقد البناء، وما ينتج
+        # هو hash خاطئ (50d47ada… بدل a8c18a17…). عند تطابق المجموعة مع عقد
+        # معروف نُعيد ترتيب العقد نفسه (وهو ما تتحقق منه البوابة حرفياً).
+        gate = _gate_module()
+        filled = set(fcols)
+        for contract in (gate.BUILD_FEATURE_NAMES_45, gate.BUILD_FEATURE_NAMES_43):
+            if filled == set(contract):
+                fcols = list(contract)
+                break
         n_total = sum(v[2] for v in bounds.values())
         ts_min = con.execute(
             "SELECT MIN(timestamp) FROM training_dataset WHERE dataset_id=?", [dataset_id]

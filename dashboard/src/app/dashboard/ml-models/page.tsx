@@ -94,7 +94,7 @@ function MetricCard({
       ? `${value.toFixed(1)}`
       : format === 'ratio'
       ? value.toFixed(2)
-      : value.toFixed(4);
+      : Math.round(value).toLocaleString();
 
   return (
     <div className="flex flex-col gap-1 p-3 rounded-lg bg-bg-card border border-border-primary/20">
@@ -178,8 +178,8 @@ function SignalRow({
       <span className="flex-1 text-[10px] font-mono text-text-muted truncate">
         {signal.reasoning?.slice(0, 60)}
       </span>
-      <span className="text-[9px] text-text-muted shrink-0">
-        {signal.timestamp ? new Date(signal.timestamp).toLocaleTimeString() : ''}
+      <span className="text-[9px] text-text-muted shrink-0" dir="ltr">
+        {signal.timestamp ? new Date(signal.timestamp).toLocaleString() : ''}
       </span>
     </div>
   );
@@ -237,10 +237,15 @@ export default function MLModelsPage() {
       const payload = await res.json();
       const items: ApprovedDataset[] = Array.isArray(payload?.datasets) ? payload.datasets : [];
       setApprovedDatasets(items);
+      // 2026-12-06: الاختيار المسبق = أحدث اعتماد (approved_at الأقصى) بدل
+      // ترك القائمة فارغة عند وجود عدّة datasets معتمدة مربكة.
+      const latestApproved = [...items].sort(
+        (a, b) => String(b.approved_at ?? '').localeCompare(String(a.approved_at ?? ''))
+      )[0];
       setSelectedDatasetId(current =>
         current && items.some(item => item.dataset_id === current)
           ? current
-          : items.length === 1 ? items[0].dataset_id : ''
+          : latestApproved ? latestApproved.dataset_id : ''
       );
       setDatasetRegistryMessage(
         items.length
@@ -302,6 +307,11 @@ export default function MLModelsPage() {
   };
 
   const perf = status?.performance;
+  const currentDatasetId = approvedDatasets.length
+    ? [...approvedDatasets].sort(
+        (a, b) => String(b.approved_at ?? '').localeCompare(String(a.approved_at ?? ''))
+      )[0].dataset_id
+    : '';
 
   return (
     <div className="p-2 sm:p-4 w-full max-w-[1800px] mx-auto space-y-3 sm:space-y-4">
@@ -355,7 +365,7 @@ export default function MLModelsPage() {
             <option value="">Select approved dataset…</option>
             {approvedDatasets.map(dataset => (
               <option key={dataset.dataset_id} value={dataset.dataset_id}>
-                {dataset.dataset_id} · {dataset.dataset_row_count.toLocaleString()} rows
+                {dataset.dataset_id} · {dataset.dataset_row_count.toLocaleString()} rows{dataset.dataset_id === currentDatasetId ? ' · current (latest approved)' : ''}
               </option>
             ))}
           </select>
@@ -378,15 +388,19 @@ export default function MLModelsPage() {
         </div>
       )}
 
-      {/* Metrics Grid */}
+      {/* Metrics Grid — البطاقات العلوية من حساب الديمو الحي منذ آخر تدريب */}
       {perf && (
         <>
+          <div className="text-[9px] text-text-muted font-mono">
+            Headline cards = live DEMO-account trades since training (n={perf.total_trades}) — not a backtest.
+            Economic Backtest below = cached simulation; check its run date and cost model.
+          </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-            <MetricCard label="Win Rate" value={perf.win_rate} format="pct" positive={perf.win_rate > 0.5} icon={Target} />
-            <MetricCard label="Profit Factor" value={perf.profit_factor} format="ratio" positive={perf.profit_factor > 1} icon={TrendingUp} />
-            <MetricCard label="Sharpe" value={perf.sharpe_ratio} format="ratio" positive={perf.sharpe_ratio > 0} icon={BarChart3} />
-            <MetricCard label="Max DD" value={perf.max_drawdown} format="pct" positive={perf.max_drawdown > -0.1} icon={TrendingDown} />
-            <MetricCard label="Avg RR" value={perf.avg_rr} format="ratio" positive={perf.avg_rr > 1} icon={Zap} />
+            <MetricCard label="Win Rate" value={perf.total_trades > 0 ? perf.win_rate : null} format="pct" positive={perf.total_trades > 0 ? perf.win_rate > 0.5 : undefined} icon={Target} />
+            <MetricCard label="Profit Factor" value={perf.total_trades > 0 ? perf.profit_factor : null} format="ratio" positive={perf.total_trades > 0 ? perf.profit_factor > 1 : undefined} icon={TrendingUp} />
+            <MetricCard label="Sharpe" value={perf.total_trades >= 2 ? perf.sharpe_ratio : null} format="ratio" positive={perf.total_trades >= 2 ? perf.sharpe_ratio > 0 : undefined} icon={BarChart3} />
+            <MetricCard label="Max DD" value={perf.total_trades > 0 ? perf.max_drawdown : null} format="pct" positive={perf.total_trades > 0 ? perf.max_drawdown > -0.1 : undefined} icon={TrendingDown} />
+            <MetricCard label="Avg RR" value={perf.total_trades > 0 ? perf.avg_rr : null} format="ratio" positive={perf.total_trades > 0 ? perf.avg_rr > 1 : undefined} icon={Zap} />
             <MetricCard label="Trades" value={perf.total_trades} icon={BarChart3} />
           </div>
 
@@ -436,7 +450,7 @@ export default function MLModelsPage() {
                 </div>
                 <div className="col-span-2 flex justify-between">
                   <span className="text-text-muted">Last Trained</span>
-                  <span className="text-text-secondary">
+                  <span className="text-text-secondary" dir="ltr">
                     {perf.last_trained ? new Date(perf.last_trained).toLocaleString() : 'Never'}
                   </span>
                 </div>
@@ -478,7 +492,8 @@ export default function MLModelsPage() {
                     </div>
                     <div key="wr" className="rounded bg-bg-primary/50 p-2">
                       <div className="text-text-muted">Win Rate</div>
-                      <div className="text-text-primary">{Number(m.win_rate ?? 0).toFixed(1)}%</div>
+                      {/* win_rate مخزّن ككسر (0.431) — يجب ×100 وإلا ظهر 0.4% */}
+                      <div className="text-text-primary">{(Number(m.win_rate ?? 0) * 100).toFixed(1)}%</div>
                     </div>
                     <div key="tr" className="rounded bg-bg-primary/50 p-2">
                       <div className="text-text-muted">Trades</div>
@@ -499,7 +514,7 @@ export default function MLModelsPage() {
                   </>
                 ))}
                 <div className="col-span-3 md:col-span-6 text-[10px] text-text-muted" dir="auto">
-                  النتيجة من walk-forward خارج العينة على XAUUSD M5 بحاجز الترند (P9) — الحكم الاقتصادي الوحيد المعتمد (PF&gt;1.40 بعد التكاليف، مطابق لعقد الاستراتيجيات). {bt.result.generated_at ? `· آخر تشغيل: ${String(bt.result.generated_at).slice(0, 16).replace('T', ' ')}` : ''}
+                  النتيجة من walk-forward خارج العينة على XAUUSD M5 بحاجز الترند (P9) — الحكم الاقتصادي الوحيد المعتمد (PF&gt;1.40 بعد التكاليف، مطابق لعقد الاستراتيجيات). {bt.result.generated_at ? <>· آخر تشغيل: <span dir="ltr">{String(bt.result.generated_at).slice(0, 16).replace('T', ' ')}</span></> : ''}{bt.result.cost_model ? <> · تكلفة السبريد المستخدمة في هذا التشغيل المخزّن: <span dir="ltr">{JSON.stringify(bt.result.cost_model)}</span> — إن كانت 1.5 pips فهي محسوبة قبل إصلاح التكاليف (2026-12-06) وأعد التشغيل قبل أي حكم</> : ''}
                 </div>
               </div>
             ) : (

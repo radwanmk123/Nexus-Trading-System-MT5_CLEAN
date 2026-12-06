@@ -71,7 +71,7 @@ function MetricCard({
       ? `${(value * 100).toFixed(1)}%`
       : format === 'ratio'
       ? value.toFixed(2)
-      : value.toFixed(4);
+      : Math.round(value).toLocaleString();
 
   return (
     <div className="flex flex-col gap-1 p-3 rounded-lg bg-bg-card border border-border-primary/20">
@@ -233,13 +233,16 @@ export default function DeepLearningPage() {
             </div>
           </div>
 
-          {/* Metrics Grid */}
+          {/* Metrics Grid — البطاقات العلوية من حساب الديمو الحي منذ آخر تدريب */}
+          <div className="text-[9px] text-text-muted font-mono">
+            Headline cards = live DEMO-account trades since training (n={perf.total_trades}) — not a backtest.
+          </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-            <MetricCard label="Win Rate" value={perf.win_rate} format="pct" positive={perf.win_rate > 0.5} />
-            <MetricCard label="Profit Factor" value={perf.profit_factor} format="ratio" positive={perf.profit_factor > 1} />
-            <MetricCard label="Sharpe" value={perf.sharpe_ratio} format="ratio" positive={perf.sharpe_ratio > 0} />
-            <MetricCard label="Max DD" value={perf.max_drawdown} format="pct" positive={perf.max_drawdown > -0.1} />
-            <MetricCard label="Avg RR" value={perf.avg_rr} format="ratio" positive={perf.avg_rr > 1} />
+            <MetricCard label="Win Rate" value={perf.total_trades > 0 ? perf.win_rate : null} format="pct" positive={perf.total_trades > 0 ? perf.win_rate > 0.5 : undefined} />
+            <MetricCard label="Profit Factor" value={perf.total_trades > 0 ? perf.profit_factor : null} format="ratio" positive={perf.total_trades > 0 ? perf.profit_factor > 1 : undefined} />
+            <MetricCard label="Sharpe" value={perf.total_trades >= 2 ? perf.sharpe_ratio : null} format="ratio" positive={perf.total_trades >= 2 ? perf.sharpe_ratio > 0 : undefined} />
+            <MetricCard label="Max DD" value={perf.total_trades > 0 ? perf.max_drawdown : null} format="pct" positive={perf.total_trades > 0 ? perf.max_drawdown > -0.1 : undefined} />
+            <MetricCard label="Avg RR" value={perf.total_trades > 0 ? perf.avg_rr : null} format="ratio" positive={perf.total_trades > 0 ? perf.avg_rr > 1 : undefined} />
             <MetricCard label="Trades" value={perf.total_trades} />
           </div>
 
@@ -270,7 +273,7 @@ export default function DeepLearningPage() {
                 <div className="flex justify-between"><span className="text-text-muted">Train Time</span><span className="text-text-primary">{perf.training_time_sec.toFixed(1)}s</span></div>
                 <div className="flex justify-between"><span className="text-text-muted">Avg Win</span><span className="text-neon-green">{perf.avg_win_pips.toFixed(1)} pips</span></div>
                 <div className="flex justify-between"><span className="text-text-muted">Avg Loss</span><span className="text-neon-red">{perf.avg_loss_pips.toFixed(1)} pips</span></div>
-                <div className="flex justify-between"><span className="text-text-muted">Last Trained</span><span className="text-text-secondary">{perf.last_trained ? new Date(perf.last_trained).toLocaleString() : 'Never'}</span></div>
+                <div className="flex justify-between"><span className="text-text-muted">Last Trained</span><span className="text-text-secondary" dir="ltr">{perf.last_trained ? new Date(perf.last_trained).toLocaleString() : 'Never'}</span></div>
               </div>
             </div>
 

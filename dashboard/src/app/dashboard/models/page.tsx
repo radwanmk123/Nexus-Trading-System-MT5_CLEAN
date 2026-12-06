@@ -123,38 +123,22 @@ function MiniEquityChart({ data, color = '#00f5ff' }: { data: number[]; color?: 
 }
 
 function AuxTrainButton({ modelType }: { modelType: 'hmm' | 'lstm' }) {
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState('');
-  const train = async () => {
-    setBusy(true); setMsg('');
-    try {
-      const res = await fetch(`${API}/api/ml/traders/train`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model_types: [modelType],
-          symbols: [APPROVED_SYMBOL],
-          timeframes: [APPROVED_TIMEFRAME],
-          dataset_id: APPROVED_DATASET_ID,
-        }),
-      });
-      if (!res.ok) {
-        let d = `HTTP ${res.status}`;
-        try { const b = await res.json(); if (b?.detail) d = typeof b.detail === 'string' ? b.detail : JSON.stringify(b.detail); } catch {}
-        setMsg(d);
-      } else setMsg('Training started');
-    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); }
-    setTimeout(() => setBusy(false), 3000);
-  };
+  // 2026-12-06: لا يوجد مسار تدريب مُمرَّر عبر البوابة لهذين النوعين
+  // (HMM retrain معطّل في P0؛ LSTM يُدرَّب عبر scripts/train_lstm.py).
+  // الزر كان يرسل POST فيفشل دائمًا بـ400 — الآن معطّل صراحةً مع السبب.
+  const reason = modelType === 'hmm'
+    ? 'HMM retrain disabled in P0 — no gated training path'
+    : 'No gated LSTM training endpoint — use scripts/train_lstm.py';
   return (
     <span className="flex items-center gap-2">
       <button
-        onClick={train}
-        disabled={busy}
-        className="rounded border border-border-accent px-2 py-1 text-[10px] text-neon-cyan disabled:opacity-50"
+        disabled
+        title={reason}
+        className="rounded border border-border-accent px-2 py-1 text-[10px] text-neon-cyan opacity-50 cursor-not-allowed"
       >
-        {busy ? 'Training...' : `Train ${modelType.toUpperCase()}`}
+        Train {modelType.toUpperCase()} (unavailable)
       </button>
-      {msg && <span className="text-[9px] text-text-muted">{msg}</span>}
+      <span className="text-[9px] text-text-muted">{reason}</span>
     </span>
   );
 }
@@ -216,13 +200,18 @@ function ModelPanel({ perf, accentColor, modelKey, training, onTrain }: {
         </button>
       </div>
 
-      {/* Metrics Grid */}
+      {/* Source caption + Metrics Grid — البطاقات العلوية من حساب الديمو الحي،
+          لا من الباكتيست. الباكتيست يظهر موسومًا وحده في Details أدناه. */}
+      <div className="text-[9px] text-text-muted font-mono">
+        Headline = live DEMO-account trades since training (n={perf.total_trades}) · source: {perf.metrics_source ?? 'live_account'} — not a backtest.
+        The “Held-out test” line in Details is the simulation from training time.
+      </div>
       <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
-        <MetricCard label="Win Rate" value={perf.win_rate} format="pct" positive={perf.win_rate > 0.5} />
-        <MetricCard label="PF" value={perf.profit_factor} format="ratio" positive={perf.profit_factor > 1} />
-        <MetricCard label="Sharpe" value={perf.sharpe_ratio} format="ratio" positive={perf.sharpe_ratio > 0} />
-        <MetricCard label="Max DD" value={perf.max_drawdown} format="pct" positive={perf.max_drawdown > -0.1} />
-        <MetricCard label="Avg RR" value={perf.avg_rr} format="ratio" positive={perf.avg_rr > 1} />
+        <MetricCard label="Win Rate" value={perf.total_trades > 0 ? perf.win_rate : null} format="pct" positive={perf.total_trades > 0 ? perf.win_rate > 0.5 : undefined} />
+        <MetricCard label="PF" value={perf.total_trades > 0 ? perf.profit_factor : null} format="ratio" positive={perf.total_trades > 0 ? perf.profit_factor > 1 : undefined} />
+        <MetricCard label="Sharpe" value={perf.total_trades >= 2 ? perf.sharpe_ratio : null} format="ratio" positive={perf.total_trades >= 2 ? perf.sharpe_ratio > 0 : undefined} />
+        <MetricCard label="Max DD" value={perf.total_trades > 0 ? perf.max_drawdown : null} format="pct" positive={perf.total_trades > 0 ? perf.max_drawdown > -0.1 : undefined} />
+        <MetricCard label="Avg RR" value={perf.total_trades > 0 ? perf.avg_rr : null} format="ratio" positive={perf.total_trades > 0 ? perf.avg_rr > 1 : undefined} />
         <MetricCard label="Trades" value={perf.total_trades} />
       </div>
 
@@ -249,15 +238,19 @@ function ModelPanel({ perf, accentColor, modelKey, training, onTrain }: {
             <div className="flex justify-between"><span className="text-text-muted">Train Time</span><span className="text-text-primary">{perf.training_time_sec.toFixed(1)}s</span></div>
             <div className="flex justify-between"><span className="text-text-muted">Avg Win</span><span className="text-neon-green">{perf.avg_win_pips.toFixed(1)}p</span></div>
             <div className="flex justify-between"><span className="text-text-muted">Avg Loss</span><span className="text-neon-red">{perf.avg_loss_pips.toFixed(1)}p</span></div>
-            <div className="flex justify-between"><span className="text-text-muted">Expectancy</span><span className={perf.expectancy > 0 ? 'text-neon-green' : 'text-neon-red'}>{perf.expectancy.toFixed(4)}</span></div>
-            <div className="flex justify-between"><span className="text-text-muted">Sortino</span><span className={perf.sortino_ratio > 0 ? 'text-neon-cyan' : 'text-text-muted'}>{perf.sortino_ratio.toFixed(2)}</span></div>
-            <div className="col-span-2 flex justify-between"><span className="text-text-muted">Last Trained</span><span className="text-text-secondary">{perf.last_trained ? new Date(perf.last_trained).toLocaleString() : 'Never'}</span></div>
+            <div className="flex justify-between"><span className="text-text-muted">Expectancy $/trade</span><span className={perf.expectancy > 0 ? 'text-neon-green' : 'text-neon-red'}>{perf.total_trades > 0 ? `$${perf.expectancy.toFixed(2)}` : '—'}</span></div>
+            <div className="flex justify-between"><span className="text-text-muted">Sortino</span><span className={perf.sortino_ratio > 0 ? 'text-neon-cyan' : 'text-text-muted'}>{perf.total_trades >= 2 ? perf.sortino_ratio.toFixed(2) : '—'}</span></div>
+            <div className="col-span-2 flex justify-between"><span className="text-text-muted">Last Trained</span><span className="text-text-secondary" dir="ltr">{perf.last_trained ? new Date(perf.last_trained).toLocaleString() : 'Never'}</span></div>
             {perf.backtest_metrics && (
               <div className="col-span-2 flex justify-between border-t border-border-primary/20 pt-1 mt-1">
                 <span className="text-text-muted">Held-out test ({perf.backtest_metrics.source ?? 'backtest'})</span>
-                <span className="text-neon-cyan">
-                  WR {(Number(perf.backtest_metrics.win_rate ?? 0) * 100).toFixed(2)}% · PF {(perf.backtest_metrics.profit_factor ?? 0).toFixed(2)} · {(perf.backtest_metrics.total_trades ?? 0).toLocaleString()} sim trades
-                </span>
+                {(perf.backtest_metrics.total_trades ?? 0) > 0 ? (
+                  <span className="text-neon-cyan">
+                    WR {(Number(perf.backtest_metrics.win_rate ?? 0) * 100).toFixed(2)}% · PF {(perf.backtest_metrics.profit_factor ?? 0).toFixed(2)} · {(perf.backtest_metrics.total_trades ?? 0).toLocaleString()} sim trades
+                  </span>
+                ) : (
+                  <span className="text-text-muted">no held-out backtest (0 sim trades)</span>
+                )}
               </div>
             )}
           </div>
@@ -298,7 +291,7 @@ function ModelPanel({ perf, accentColor, modelKey, training, onTrain }: {
                     <td className="py-1 text-right text-neon-red/70">{sig.sl_pips.toFixed(0)}</td>
                     <td className="py-1 text-right text-neon-green/70">{sig.tp_pips.toFixed(0)}</td>
                     <td className="py-1 text-text-muted truncate">{sig.reasoning?.slice(0, 60)}</td>
-                    <td className="py-1 text-right text-text-muted">{sig.timestamp ? new Date(sig.timestamp).toLocaleTimeString() : ''}</td>
+                    <td className="py-1 text-right text-text-muted" dir="ltr">{sig.timestamp ? new Date(sig.timestamp).toLocaleString() : ''}</td>
                   </tr>
                 ))}
               </tbody>
@@ -548,14 +541,20 @@ function LstmPanel() {
         {!sig && <p className="text-[10px] text-text-muted mt-1">Waiting for ≥{st.seq_len} bars of live feature history to build a sequence…</p>}
       </div>
 
-      {/* Training metrics */}
+      {/* Training metrics — checkpoint قد لا يحمل val داخليًا (NaN في المصدر ⇒
+          null من الخادم ⇒ "—"، لا 0.0% مخترع). */}
       <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
-        <MetricCard label="Val Acc" value={st.train_metrics.val_accuracy ?? 0} format="pct" positive={(st.train_metrics.val_accuracy ?? 0) > 0.5} color="#ff3d81" />
-        <MetricCard label="Val Loss" value={st.train_metrics.val_loss ?? 0} format="ratio" color="#ff3d81" />
-        <MetricCard label="Best Loss" value={st.train_metrics.best_val_loss ?? 0} format="ratio" color="#ff3d81" />
+        <MetricCard label="Val Acc" value={st.train_metrics.val_accuracy ?? null} format="pct" positive={st.train_metrics.val_accuracy != null ? st.train_metrics.val_accuracy > 0.5 : undefined} color="#ff3d81" />
+        <MetricCard label="Val Loss" value={st.train_metrics.val_loss ?? null} format="ratio" color="#ff3d81" />
+        <MetricCard label="Best Loss" value={st.train_metrics.best_val_loss ?? null} format="ratio" color="#ff3d81" />
         <MetricCard label="Seq Len" value={st.seq_len} color="#ff3d81" />
         <MetricCard label="Epochs" value={hp.epochs ?? 0} color="#ff3d81" />
       </div>
+      {st.train_metrics.val_accuracy == null && (
+        <div className="text-[9px] text-text-muted font-mono">
+          Checkpoint has no internal validation metrics (— ≠ 0): this artifact was trained without a val split; evaluate externally via evaluate().
+        </div>
+      )}
 
       {/* Architecture hparams */}
       <div className="rounded-lg border border-border-primary/20 bg-bg-primary p-2.5">

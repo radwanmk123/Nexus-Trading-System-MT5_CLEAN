@@ -463,6 +463,41 @@ def _feature_cache_ttl(timeframe: str) -> int:
     return _FEATURE_CACHE_TTL_SEC.get(timeframe.upper(), 3600)
 
 
+def _tick_derived_features(raw_tick: Any, n_ticks: int | None) -> dict[str, Any]:
+    """Tick-derived features, or explicit stale markers when no tick is live.
+
+    2026-12-06: previously a missing ``nexus:tick:latest:{symbol}`` (TTL 300s,
+    and the connector correctly suppresses unchanged-tick polls) silently set
+    ``spread``/``tick_intensity`` to 0.0 — a *plausible* value that passed the
+    spread pre-filter and broke train/serve parity. Missing is now ``None``
+    plus ``tick_stale=True`` so downstream gates must refuse explicitly.
+    """
+    stale: dict[str, Any] = {
+        "spread": None,
+        "spread_pips": None,
+        "spread_real": None,
+        "tick_intensity": None,
+        "tick_stale": True,
+    }
+    if not raw_tick:
+        return stale
+    try:
+        td = json.loads(raw_tick)
+        bid = float(td.get("bid", 0) or 0)
+        ask = float(td.get("ask", 0) or 0)
+    except Exception:
+        return stale
+    spread = max(0.0, ask - bid)
+    return {
+        "spread": spread,
+        "spread_pips": spread / 0.01,
+        # عقد v3 يستخدم spread_real بالسعر الخام (لا بالبيبس).
+        "spread_real": spread,
+        "tick_intensity": math.log1p(max(0, int(n_ticks or 0))),
+        "tick_stale": False,
+    }
+
+
 async def _compute_feature_payload(
     r: aioredis.Redis,
     symbol: str,
@@ -523,28 +558,13 @@ async def _compute_feature_payload(
     features["tick_imbalance_5"] = tick_imb5
 
     # ── Tick-derived features point-in-time (عقد v3) ─────────────────────
+    # غياب التيك الحي ⇒ None + tick_stale (لا صفر صامت — انظر _tick_derived_features).
     try:
         raw_tick = await r.get(f"nexus:tick:latest:{symbol}")
-        if raw_tick:
-            td = json.loads(raw_tick)
-            bid = float(td.get("bid", 0) or 0)
-            ask = float(td.get("ask", 0) or 0)
-            features["spread"] = max(0.0, ask - bid)
-            features["spread_pips"] = features["spread"] / 0.01
-            # عقد v3 يستخدم spread_real بالسعر الخام (لا بالبيبس).
-            features["spread_real"] = features["spread"]
-            n_ticks = int(await r.zcard(f"nexus:tick:{symbol}") or 0)
-            features["tick_intensity"] = math.log1p(n_ticks)
-        else:
-            features["spread"] = 0.0
-            features["spread_pips"] = 0.0
-            features["spread_real"] = 0.0
-            features["tick_intensity"] = 0.0
+        n_ticks = int(await r.zcard(f"nexus:tick:{symbol}") or 0) if raw_tick else 0
+        features.update(_tick_derived_features(raw_tick, n_ticks))
     except Exception:
-        features["spread"] = 0.0
-        features["spread_pips"] = 0.0
-        features["spread_real"] = 0.0
-        features["tick_intensity"] = 0.0
+        features.update(_tick_derived_features(None, 0))
 
     # ── Cross-asset context (DXY, US10Y) for commodity/index assets ───────
     from shared.asset_profile import get_profile as _get_profile

@@ -101,6 +101,9 @@ class ModelEnsemble:
         self.rf = FeatureImportanceModel()
 
         self._models_loaded = False
+        # Provenance verdict for the artifact bundle in ``model_dir``
+        # (see services/nexus_ml/model_provenance.py).
+        self.provenance: Any = None
         # Column order the models were actually trained on — persisted
         # alongside the model files since individual model.save()/.load()
         # cycles don't round-trip this (see load_all_models()).
@@ -139,6 +142,44 @@ class ModelEnsemble:
             logger.warning("Could not load feature_names.json — falling back to raw dict order", exc_info=True)
 
         status: dict[str, bool] = {}
+
+        # ── Provenance guard (edge audit, 2026-12-06) ─────────────────────
+        # An artifact whose metadata cannot be tied to an approved dataset
+        # must not silently drive decisions. Fail open only when the registry
+        # is unreadable; fail closed on an explicit mismatch.
+        from .model_provenance import (
+            ALLOW_UNVERIFIED_ENV,
+            allow_unverified,
+            verify_model_metadata,
+        )
+
+        try:
+            verdict = verify_model_metadata(
+                self.model_dir / "traders_metadata.json",
+                expected_feature_count=len(self.feature_names) or None,
+            )
+        except Exception:  # noqa: BLE001 - never crash model loading
+            logger.warning("Model provenance check failed unexpectedly", exc_info=True)
+            verdict = None
+        self.provenance = verdict
+
+        if verdict is not None:
+            if verdict.state == "verified":
+                logger.info("Model provenance verified: %s", verdict.reason)
+            elif verdict.state == "rejected":
+                logger.error("Model provenance REJECTED: %s", verdict.reason)
+                if not allow_unverified():
+                    logger.error(
+                        "Refusing to load models from %s — set %s=1 only as an "
+                        "explicit temporary override.",
+                        self.model_dir,
+                        ALLOW_UNVERIFIED_ENV,
+                    )
+                    status["provenance"] = False
+                    return status
+            else:
+                logger.warning("Model provenance unverifiable: %s", verdict.reason)
+
         loaders = {
             "xgboost": (self.xgb, self.model_dir / "xgboost_direction.json"),
             "lgbm_regime": (self.lgbm, self.model_dir / "lgbm_regime.txt"),

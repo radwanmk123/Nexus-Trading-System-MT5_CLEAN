@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import sys
 import time
@@ -97,7 +98,9 @@ class LstmStatusResponse(BaseModel):
     model_path: str
     fitted: bool
     hparams: dict[str, Any] = {}
-    train_metrics: dict[str, float] = {}
+    # float | bool | None: checkpoints trained without an internal val split
+    # store NaN val metrics — the API emits null (shown as "—"), never 0.
+    train_metrics: dict[str, float | bool | None] = {}
     seq_len: int = 0
     input_features: int = 0
     latest_signal: dict[str, Any] | None = None  # {direction, probability, scored_at} or null
@@ -440,7 +443,12 @@ async def lstm_status(symbol: str | None = None):
         model_path=model_path,
         fitted=lstm.is_fitted,
         hparams=dict(lstm.hp),
-        train_metrics={k: round(float(v), 4) for k, v in lstm.train_metrics.items()},
+        # NaN (checkpoint بلا val داخلي) ⇒ null صريح، لا 0 مخترع في الواجهة.
+        train_metrics={
+            k: (v if isinstance(v, bool)
+                else round(float(v), 4) if math.isfinite(float(v)) else None)
+            for k, v in lstm.train_metrics.items()
+        },
         seq_len=int(lstm.hp.get("seq_len", 20)),
         input_features=int(getattr(lstm, "_input_size", 0) or 0),
         latest_signal=latest,
