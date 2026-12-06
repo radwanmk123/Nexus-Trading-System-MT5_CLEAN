@@ -66,6 +66,20 @@ DEFAULTS: dict[str, Any] = {
     # deepseek (default) | openai (GPT) | gemini | local. See shared/llm_factory.
     # Seeded from NEXUS_LLM_PROVIDER so .env sets the base; the dashboard overrides it.
     "llm_provider": (os.getenv("NEXUS_LLM_PROVIDER") or "deepseek").strip().lower(),
+    # Keys consumed RAW from Redis by nexus-ml/trade_memory (not via this
+    # module's merged view historically). Registered here (2026-12-06) so the
+    # settings panel writes go through the same validation/defaults/TTL path
+    # as every other setting instead of a divergent raw write. Defaults match
+    # the in-code fallbacks at their call sites.
+    "conviction_min": 0.55,
+    "min_confidence_floor": 0.40,
+    "sl_floor_atr_mult": 2.5,
+    "entry_displacement_atr_mult": 2.0,
+    "trade_memory_window": 100,
+    "cooling_off_duration_sec": 300,
+    "corr_divergence_threshold": 0.25,
+    "backtest_initial_equity": 5000,
+    "backtest_default_symbol": "XAUUSD",
 }
 
 # Bounds to keep front-supplied values sane (defensive clamping).
@@ -81,6 +95,14 @@ _BOUNDS: dict[str, tuple[float, float]] = {
     "research_max_search_rounds": (1, 8),
     "research_interval_sec": (120, 7200),
     "min_mtf_agreement": (0, 3),
+    "conviction_min": (0.40, 0.80),
+    "min_confidence_floor": (0.20, 0.70),
+    "sl_floor_atr_mult": (1.0, 5.0),
+    "entry_displacement_atr_mult": (0.5, 5.0),
+    "trade_memory_window": (20, 500),
+    "cooling_off_duration_sec": (60, 3600),
+    "corr_divergence_threshold": (0.10, 0.70),
+    "backtest_initial_equity": (500, 500000),
 }
 
 _VALID_TFS = {"M1", "M5", "M15", "M30", "H1", "H4", "D1"}

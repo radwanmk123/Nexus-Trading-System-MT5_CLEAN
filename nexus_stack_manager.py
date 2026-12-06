@@ -60,7 +60,16 @@ def write_state(status: str, **extra: Any) -> None:
     }
     tmp = STATE_FILE.with_suffix(f".tmp.{os.getpid()}")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    tmp.replace(STATE_FILE)
+    # 2026-12-06: state.json يُقرأ دوريًا من مراقب خارجي (PowerShell)؛ الاستبدال
+    # أثناء قفل قراءة عابر يرمي WinError 5 وكان قاتلًا للإقلاع كاملًا. أعد المحاولة.
+    for _attempt in range(6):
+        try:
+            tmp.replace(STATE_FILE)
+            break
+        except PermissionError:
+            if _attempt == 5:
+                raise
+            time.sleep(0.3)
 
 
 def http_ok(url: str, timeout: float = 2.0) -> bool:
@@ -289,7 +298,9 @@ def serve() -> int:
                 log(f"ERROR: run.py manager exited with code {runner.returncode}")
                 write_state("degraded", services={name: http_ok(url) for name, url in SERVICES}, dashboard=http_ok(DASHBOARD_URL), error=f"run.py exited: {runner.returncode}")
                 break
-            if dashboard is not None and dashboard.poll() is not None:
+            if dashboard is not None and dashboard_ok and dashboard.poll() is not None:
+                # مرة واحدة فقط: بدون هذا الشرط تنهمر كتابة الحالة كل ثانية
+                # عند موت عملية اللوحة (وتصادم WinError 5 مع قارئ خارجي).
                 log(f"ERROR: dashboard process exited with code {dashboard.returncode}; see {DASHBOARD_LOG}")
                 state = "degraded"
                 dashboard_ok = False

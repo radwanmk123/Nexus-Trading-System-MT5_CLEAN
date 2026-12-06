@@ -179,7 +179,7 @@ function SignalRow({
         {signal.reasoning?.slice(0, 60)}
       </span>
       <span className="text-[9px] text-text-muted shrink-0" dir="ltr">
-        {signal.timestamp ? new Date(signal.timestamp).toLocaleString() : ''}
+        {signal.timestamp ? new Date(signal.timestamp).toISOString().slice(0, 19).replace('T', ' ') : ''}
       </span>
     </div>
   );
@@ -451,7 +451,7 @@ export default function MLModelsPage() {
                 <div className="col-span-2 flex justify-between">
                   <span className="text-text-muted">Last Trained</span>
                   <span className="text-text-secondary" dir="ltr">
-                    {perf.last_trained ? new Date(perf.last_trained).toLocaleString() : 'Never'}
+                    {perf.last_trained ? new Date(perf.last_trained).toISOString().slice(0, 16).replace('T', ' ') : 'Never'}
                   </span>
                 </div>
               </div>
@@ -514,7 +514,7 @@ export default function MLModelsPage() {
                   </>
                 ))}
                 <div className="col-span-3 md:col-span-6 text-[10px] text-text-muted" dir="auto">
-                  النتيجة من walk-forward خارج العينة على XAUUSD M5 بحاجز الترند (P9) — الحكم الاقتصادي الوحيد المعتمد (PF&gt;1.40 بعد التكاليف، مطابق لعقد الاستراتيجيات). {bt.result.generated_at ? <>· آخر تشغيل: <span dir="ltr">{String(bt.result.generated_at).slice(0, 16).replace('T', ' ')}</span></> : ''}{bt.result.cost_model ? <> · تكلفة السبريد المستخدمة في هذا التشغيل المخزّن: <span dir="ltr">{JSON.stringify(bt.result.cost_model)}</span> — إن كانت 1.5 pips فهي محسوبة قبل إصلاح التكاليف (2026-12-06) وأعد التشغيل قبل أي حكم</> : ''}
+                  النتيجة من walk-forward خارج العينة على XAUUSD M5 بحاجز الترند (P9) — الحكم الاقتصادي الوحيد المعتمد (PF&gt;1.40 بعد التكاليف، مطابق لعقد الاستراتيجيات). {bt.result.generated_at ? <>· آخر تشغيل: <span dir="ltr">{String(bt.result.generated_at).slice(0, 16).replace('T', ' ')}</span></> : ''}{bt.result.cost_model ? <> · تكلفة هذا التشغيل المخزّن من broker_specs.json (نصف سبريد = <span dir="ltr">{String(bt.result.cost_model.half_spread_points ?? '?')}</span> نقاط) — ليست السبريد المقاس (24.86 نقطة = 0.2486) المعتمد منذ 2026-12-06؛ الحكم الصادق يأتي من باكتيست التدريب المقيد (Held-out) لا من هذا الملف المخزّن</> : ''}
                 </div>
               </div>
             ) : (

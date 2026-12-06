@@ -240,7 +240,7 @@ function ModelPanel({ perf, accentColor, modelKey, training, onTrain }: {
             <div className="flex justify-between"><span className="text-text-muted">Avg Loss</span><span className="text-neon-red">{perf.avg_loss_pips.toFixed(1)}p</span></div>
             <div className="flex justify-between"><span className="text-text-muted">Expectancy $/trade</span><span className={perf.expectancy > 0 ? 'text-neon-green' : 'text-neon-red'}>{perf.total_trades > 0 ? `$${perf.expectancy.toFixed(2)}` : '—'}</span></div>
             <div className="flex justify-between"><span className="text-text-muted">Sortino</span><span className={perf.sortino_ratio > 0 ? 'text-neon-cyan' : 'text-text-muted'}>{perf.total_trades >= 2 ? perf.sortino_ratio.toFixed(2) : '—'}</span></div>
-            <div className="col-span-2 flex justify-between"><span className="text-text-muted">Last Trained</span><span className="text-text-secondary" dir="ltr">{perf.last_trained ? new Date(perf.last_trained).toLocaleString() : 'Never'}</span></div>
+            <div className="col-span-2 flex justify-between"><span className="text-text-muted">Last Trained</span><span className="text-text-secondary" dir="ltr">{perf.last_trained ? new Date(perf.last_trained).toISOString().slice(0, 16).replace('T', ' ') : 'Never'}</span></div>
             {perf.backtest_metrics && (
               <div className="col-span-2 flex justify-between border-t border-border-primary/20 pt-1 mt-1">
                 <span className="text-text-muted">Held-out test ({perf.backtest_metrics.source ?? 'backtest'})</span>
@@ -291,7 +291,7 @@ function ModelPanel({ perf, accentColor, modelKey, training, onTrain }: {
                     <td className="py-1 text-right text-neon-red/70">{sig.sl_pips.toFixed(0)}</td>
                     <td className="py-1 text-right text-neon-green/70">{sig.tp_pips.toFixed(0)}</td>
                     <td className="py-1 text-text-muted truncate">{sig.reasoning?.slice(0, 60)}</td>
-                    <td className="py-1 text-right text-text-muted" dir="ltr">{sig.timestamp ? new Date(sig.timestamp).toLocaleString() : ''}</td>
+                    <td className="py-1 text-right text-text-muted" dir="ltr">{sig.timestamp ? new Date(sig.timestamp).toISOString().slice(0, 19).replace('T', ' ') : ''}</td>
                   </tr>
                 ))}
               </tbody>

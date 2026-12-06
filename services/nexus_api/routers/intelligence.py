@@ -188,28 +188,38 @@ class DynamicSettingsUpdate(BaseModel):
 
 @router.get("/settings")
 async def get_dynamic_settings():
-    """Read all user-configurable runtime settings."""
+    """Read all user-configurable runtime settings (merged with defaults).
+
+    2026-12-06: previously returned the raw Redis dict ({} when unset), which
+    left the settings panel blank instead of showing effective defaults.
+    """
     try:
+        from shared.runtime_settings import merge_with_defaults
+
         r = await _get_redis()
         raw = await r.get("nexus:runtime:settings")
         if raw:
-            return {"settings": json.loads(raw), "source": "redis"}
-        return {"settings": {}, "source": "defaults"}
+            return {"settings": merge_with_defaults(json.loads(raw)), "source": "redis"}
+        return {"settings": merge_with_defaults(None), "source": "defaults"}
     except Exception:
         return {"settings": {}, "error": "redis unavailable"}
 
 
 @router.post("/settings")
 async def update_dynamic_settings(req: DynamicSettingsUpdate):
-    """Write runtime settings to Redis. All services read from here."""
+    """Write runtime settings via the shared validated path (single writer).
+
+    2026-12-06: previously wrote the raw panel dict straight to Redis (no
+    validation, 7-day TTL) — a divergent second write path next to
+    shared.runtime_settings.update_settings. Now both reads and writes go
+    through runtime_settings: unknown keys dropped, values coerced/clamped,
+    one TTL, one format.
+    """
     try:
-        r = await _get_redis()
-        # Merge with existing settings.
-        existing_raw = await r.get("nexus:runtime:settings")
-        existing: dict[str, Any] = json.loads(existing_raw) if existing_raw else {}
-        existing.update(req.settings)
-        await r.set("nexus:runtime:settings", json.dumps(existing), ex=86400 * 7)
-        return {"status": "saved", "settings": existing}
+        from shared.runtime_settings import update_settings as _rs_update
+
+        merged = await _rs_update(req.settings)
+        return {"status": "saved", "settings": merged}
     except Exception:
         logger.error("Failed to save dynamic settings", exc_info=True)
         return {"status": "error", "message": "failed to save"}

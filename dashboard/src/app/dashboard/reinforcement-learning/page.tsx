@@ -256,7 +256,7 @@ export default function ReinforcementLearningPage() {
                 <div className="flex justify-between"><span className="text-text-muted">Expectancy $/trade</span><span className={perf.expectancy > 0 ? 'text-neon-green' : 'text-neon-red'}>{perf.total_trades > 0 ? `$${perf.expectancy.toFixed(2)}` : '—'}</span></div>
                 <div className="flex justify-between"><span className="text-text-muted">Avg Win</span><span className="text-neon-green">{perf.avg_win_pips.toFixed(1)} pips</span></div>
                 <div className="flex justify-between"><span className="text-text-muted">Avg Loss</span><span className="text-neon-red">{perf.avg_loss_pips.toFixed(1)} pips</span></div>
-                <div className="flex justify-between"><span className="text-text-muted">Last Trained</span><span className="text-text-secondary" dir="ltr">{perf.last_trained ? new Date(perf.last_trained).toLocaleString() : 'Never'}</span></div>
+                <div className="flex justify-between"><span className="text-text-muted">Last Trained</span><span className="text-text-secondary" dir="ltr">{perf.last_trained ? new Date(perf.last_trained).toISOString().slice(0, 16).replace('T', ' ') : 'Never'}</span></div>
               </div>
             </div>
           </div>

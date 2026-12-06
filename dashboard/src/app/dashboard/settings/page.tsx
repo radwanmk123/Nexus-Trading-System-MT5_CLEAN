@@ -3,7 +3,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   Settings, Save, RotateCcw, Cpu, Shield, Zap, Brain, Bot,
-  ChevronDown, ChevronRight, AlertTriangle, Globe, Database, Bell, FlaskConical,
+  ChevronDown, ChevronRight, AlertTriangle, Globe, Database, FlaskConical,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { apiClient } from '@/lib/api-client';
@@ -46,7 +46,6 @@ const RUNTIME_SECTIONS: SettingSection[] = [
       { key: 'require_mtf_confirmation', label: 'Confirmación MTF',   type: 'boolean', description: 'Exige alineación de TFs superiores antes de entrar' },
       { key: 'min_mtf_agreement',     label: 'Min TFs de acuerdo',    type: 'number',  min: 0, max: 4, step: 1, description: 'Cuántos TFs superiores deben coincidir' },
       { key: 'max_daily_trades',      label: 'Máx trades / día',      type: 'number',  min: 1, max: 50, step: 1, description: 'Límite de operaciones por día y símbolo' },
-      { key: 'allow_off_hours',       label: 'Fuera de sesión',       type: 'boolean', description: 'Permitir trades fuera de Tokio/Londres/NY' },
     ],
   },
   {
@@ -55,13 +54,7 @@ const RUNTIME_SECTIONS: SettingSection[] = [
     icon: Shield,
     color: 'text-neon-red',
     fields: [
-      { key: 'risk_per_trade',        label: 'Riesgo / trade',        type: 'number', min: 0.001, max: 0.05, step: 0.001, unit: '%', description: 'Fracción del balance arriesgada por operación' },
-      { key: 'max_spread_pips',       label: 'Spread máximo',         type: 'number', min: 0.1, max: 10, step: 0.1, unit: 'pips', description: 'Rechaza entrada si spread supera este valor' },
-      { key: 'sl_atr_multiplier',     label: 'SL × ATR',              type: 'number', min: 1.0, max: 5.0, step: 0.1, description: 'Stop-loss mínimo en múltiplos de ATR' },
-      { key: 'tp_atr_multiplier',     label: 'TP × ATR',              type: 'number', min: 2.0, max: 10.0, step: 0.5, description: 'Take-profit objetivo en múltiplos de ATR' },
-      { key: 'min_rr_ratio',          label: 'RR mínimo',             type: 'number', min: 1.0, max: 5.0, step: 0.1, description: 'Relación Risk/Reward mínima aceptable' },
-      { key: 'max_hold_bars',         label: 'Máx bars en trade',     type: 'number', min: 1, max: 48, step: 1, unit: 'bars', description: 'Cierra por tiempo si se supera este límite' },
-      { key: 'cooling_off_streak',    label: 'Streak para pausa',     type: 'number', min: 2, max: 10, step: 1, unit: 'perdidas', description: 'Pérdidas consecutivas para entrar en pausa' },
+      { key: 'risk_per_trade_pct',    label: 'Riesgo / trade',        type: 'number', min: 0.1, max: 0.5, step: 0.1, unit: '%', description: 'Fracción del balance arriesgada por operación (clave runtime real: risk_per_trade_pct)' },
       { key: 'sl_floor_atr_mult',     label: 'SL floor × ATR',        type: 'number', min: 1.0, max: 5.0, step: 0.1, description: 'Mínimo absoluto del SL como múltiplo de ATR (default 2.5). Evita SLs muy ajustados.' },
       { key: 'entry_displacement_atr_mult', label: 'Entrada max despl. ATR', type: 'number', min: 0.5, max: 5.0, step: 0.1, description: 'Rechaza entrada si el precio ya se desplazó N×ATR en la dirección de la señal (default 2.0).' },
     ],
@@ -72,39 +65,9 @@ const RUNTIME_SECTIONS: SettingSection[] = [
     icon: Cpu,
     color: 'text-neon-purple',
     fields: [
-      { key: 'quality_score_threshold', label: 'Quality score override', type: 'number', min: 0, max: 90, step: 5, description: 'Score mínimo manual. 0 = usa dinámico de TradeMemory (0-100)' },
       { key: 'min_conviction_override', label: 'Convicción override',    type: 'number', min: 0, max: 0.90, step: 0.01, description: '0 = usa dinámico por sesión. Valor fijo si > 0' },
-      { key: 'autonomous_ml',          label: 'Pipeline ML autónomo',   type: 'boolean', description: 'Ejecuta ML/DL/RL sin esperar confirmación GenAI' },
-      { key: 'pre_signal_spread_filter', label: 'Filtro spread pre-señal', type: 'boolean', description: 'Bloquea señales cuando el spread está elevado' },
-      { key: 'signal_cooldown_sec',    label: 'Cooldown entre señales', type: 'number', min: 10, max: 300, step: 10, unit: 's', description: 'Segundos mínimos entre señales del mismo símbolo' },
       { key: 'min_confidence_floor',   label: 'Piso convicción mínima', type: 'number', min: 0.20, max: 0.70, step: 0.01, description: 'Convicción mínima absoluta post-ajuste de TradeMemory (default 0.40)' },
       { key: 'conviction_min',         label: 'Convicción base',        type: 'number', min: 0.40, max: 0.80, step: 0.01, description: 'Convicción mínima base fuera de sesión configurada (default 0.55)' },
-    ],
-  },
-  {
-    id: 'models',
-    label: 'Modelos & Entrenamiento',
-    icon: Brain,
-    color: 'text-neon-cyan',
-    fields: [
-      { key: 'retrain_interval_hours', label: 'Retrain cada',          type: 'number', min: 1, max: 24, step: 1, unit: 'h', description: 'Frecuencia de re-entrenamiento automático de todos los modelos' },
-      { key: 'outcome_weight',        label: 'Peso trades reales',     type: 'number', min: 1, max: 10, step: 1, unit: '×', description: 'Multiplicador para records de trades reales en entrenamiento' },
-      { key: 'allow_synthetic_training', label: 'Datos sintéticos',    type: 'boolean', description: 'Usar datos sintéticos solo si no hay reales disponibles' },
-      { key: 'dl_seq_len',            label: 'DL ventana temporal',    type: 'number', min: 5, max: 50, step: 5, unit: 'bars', description: 'Longitud de la secuencia de entrada del Transformer' },
-      { key: 'dl_confidence_threshold', label: 'DL umbral confianza',  type: 'number', min: 0.30, max: 0.80, step: 0.05, description: 'Confianza mínima del DL para emitir señal válida' },
-      { key: 'rl_n_epochs',           label: 'RL epochs / ciclo',      type: 'number', min: 5, max: 50, step: 5, description: 'Epochs de entrenamiento PPO por ciclo de re-entrenamiento' },
-    ],
-  },
-  {
-    id: 'notifications',
-    label: 'Notificaciones',
-    icon: Bell,
-    color: 'text-neon-purple',
-    fields: [
-      { key: 'notif_enable_browser',   label: 'Notif. navegador',     type: 'boolean', description: 'Mostrar notificaciones push del sistema operativo cuando la pestaña no está activa' },
-      { key: 'notif_blackout',         label: 'Alertas blackout',     type: 'boolean', description: 'Notificar cuando se activa o desactiva un blackout de noticias de alto impacto' },
-      { key: 'notif_brief',            label: 'Brief generado',       type: 'boolean', description: 'Notificar cuando el agente GenAI genera un nuevo brief macro diario' },
-      { key: 'notif_corr_divergence',  label: 'Divergencia correlación', type: 'boolean', description: 'Notificar cuando se detecta una divergencia HIGH en la matriz de correlación multi-activo' },
     ],
   },
   {
@@ -113,9 +76,7 @@ const RUNTIME_SECTIONS: SettingSection[] = [
     icon: Globe,
     color: 'text-neon-purple',
     fields: [
-      { key: 'corr_refresh_sec',           label: 'Refresh correlación',    type: 'number', min: 60, max: 3600, step: 60, unit: 's', description: 'Cada cuántos segundos recalcular la matriz de correlación (default 300 = 5 min)' },
       { key: 'corr_divergence_threshold',  label: 'Umbral divergencia',     type: 'number', min: 0.10, max: 0.70, step: 0.05, description: 'Cambio mínimo 7d-vs-30d para marcar divergencia (default 0.25)' },
-      { key: 'corr_window_default',        label: 'Ventana por defecto',    type: 'select', options: ['7d', '30d'], description: 'Ventana temporal mostrada al abrir el panel de correlación' },
     ],
   },
   {
@@ -144,11 +105,7 @@ const RUNTIME_SECTIONS: SettingSection[] = [
     icon: Bot,
     color: 'text-yellow-400',
     fields: [
-      { key: 'disable_research',      label: 'Pausar research',        type: 'boolean', description: 'Pausa el research semanal de estrategias' },
       { key: 'research_interval_sec', label: 'Intervalo research',     type: 'number', min: 900, max: 86400, step: 900, unit: 's', description: 'Frecuencia del ciclo de investigación de estrategias' },
-      { key: 'strategy_min_profit_factor', label: 'PF mínimo',        type: 'number', min: 1.0, max: 3.0, step: 0.1, description: 'PF mínimo para promover una estrategia nueva' },
-      { key: 'strategy_min_win_rate', label: 'WR mínimo',             type: 'number', min: 0.40, max: 0.80, step: 0.01, unit: '%', description: 'Win Rate mínimo para adoptar nueva estrategia' },
-      { key: 'genai_max_calls_per_hour', label: 'Calls GenAI / hora', type: 'number', min: 5, max: 120, step: 5, description: 'Límite de llamadas a la API GenAI por hora' },
     ],
   },
 ];

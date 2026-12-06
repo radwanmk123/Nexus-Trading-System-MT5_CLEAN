@@ -463,6 +463,17 @@ def _feature_cache_ttl(timeframe: str) -> int:
     return _FEATURE_CACHE_TTL_SEC.get(timeframe.upper(), 3600)
 
 
+_TF_SECONDS = {
+    "M1": 60, "M5": 300, "M15": 900, "M30": 1800,
+    "H1": 3600, "H4": 14400, "D1": 86400, "W1": 604800,
+}
+
+
+def _tf_seconds(timeframe: str) -> int:
+    """مدة الشمعة بالثواني — لنافذة عدّ التيكات point-in-time (تعريف البناء نفسه)."""
+    return _TF_SECONDS.get(str(timeframe).upper(), 300)
+
+
 def _tick_derived_features(raw_tick: Any, n_ticks: int | None) -> dict[str, Any]:
     """Tick-derived features, or explicit stale markers when no tick is live.
 
@@ -559,9 +570,22 @@ async def _compute_feature_payload(
 
     # ── Tick-derived features point-in-time (عقد v3) ─────────────────────
     # غياب التيك الحي ⇒ None + tick_stale (لا صفر صامت — انظر _tick_derived_features).
+    # tick_intensity موحّد مع تعريف البناء: log1p(عدد تيكات داخل نافذة الشمعة
+    # نفسها [bar_start, bar_start+TF)) — كان zcard لكل المحتفظ (آخر 5 دقائق)
+    # مهما كان الإطار، فاختلف التعريف بين التدريب والخدمة (2026-12-07).
     try:
         raw_tick = await r.get(f"nexus:tick:latest:{symbol}")
-        n_ticks = int(await r.zcard(f"nexus:tick:{symbol}") or 0) if raw_tick else 0
+        if raw_tick:
+            _bar_dt = _parse_bar_ts(bar_timestamp)
+            if _bar_dt.tzinfo is None:
+                _bar_dt = _bar_dt.replace(tzinfo=timezone.utc)
+            _start_s = _bar_dt.timestamp()
+            _end_s = _start_s + _tf_seconds(timeframe)
+            n_ticks = int(
+                await r.zcount(f"nexus:tick:{symbol}", _start_s, _end_s - 0.001) or 0
+            )
+        else:
+            n_ticks = 0
         features.update(_tick_derived_features(raw_tick, n_ticks))
     except Exception:
         features.update(_tick_derived_features(None, 0))

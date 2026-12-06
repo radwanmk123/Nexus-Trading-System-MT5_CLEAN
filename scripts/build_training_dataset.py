@@ -218,6 +218,117 @@ def _attach_cross_asset_history(feats: "pd.DataFrame") -> dict[str, object]:
     return quality
 
 
+def _trend_series(feats: "pd.DataFrame") -> tuple["pd.Series", "pd.Series"]:
+    """(trend_strength, trend_score) لكل صف — نفس صيغة الإنتاج حرفيًا لكن متجهة.
+
+    ``calculate_trend_score`` في الخدمة الحية يحسب لآخر شمعة فقط؛ هنا نعيد
+    اشتقاق مكوناته الأربعة صفًّا بصف من أعمدة ``calculate_all`` نفسها:
+    محاذاة EMA (±30/±10)، ‏ADX×DI (±30)، بنية السوق لآخر 6 أحداث (±25)،
+    موقع السحابة (±15). حدث البنية عند الفهرس i لا يصبح متاحًا إلا عند
+    i+order (نافذة التأكيد المتمركزة) — مطابقة لمنطق الخدمة عند تلك الشمعة.
+    """
+    import numpy as np
+    import pandas as pd
+
+    n = len(feats)
+
+    def _col(name: str) -> np.ndarray:
+        if name in feats.columns:
+            return pd.to_numeric(feats[name], errors="coerce").to_numpy(dtype=float)
+        return np.full(n, np.nan)
+
+    e9, e21, e50, e200 = _col("ema_9"), _col("ema_21"), _col("ema_50"), _col("ema_200")
+    finite = np.isfinite(e9) & np.isfinite(e21) & np.isfinite(e50) & np.isfinite(e200)
+    bull_al = finite & (e9 >= e21) & (e21 >= e50) & (e50 >= e200)
+    bear_al = finite & (e9 <= e21) & (e21 <= e50) & (e50 <= e200)
+    c1 = np.where(
+        bull_al, 30.0,
+        np.where(bear_al, -30.0,
+                 np.where(finite, np.where(e9 > e21, 10.0, -10.0), 0.0)),
+    )
+
+    adx, dip, dim = _col("adx"), _col("di_plus"), _col("di_minus")
+    ok2 = np.isfinite(adx) & np.isfinite(dip) & np.isfinite(dim)
+    di_diff = np.where(ok2, (dip - dim) / np.maximum(dip + dim, 1.0), 0.0)
+    c2 = 30.0 * di_diff * np.where(ok2, np.minimum(adx / 50.0, 1.0), 0.0)
+
+    c3 = np.zeros(n)
+    try:
+        from services.nexus_features.trend_analyzer import detect_market_structure
+
+        structs = detect_market_structure(feats)
+    except Exception:
+        structs = []
+    if structs:
+        avail = np.array([s.swing.index + 5 for s in structs], dtype=np.int64)
+        bull_ev = np.array(
+            [1 if s.label in ("HH", "HL") else 0 for s in structs], dtype=np.int64
+        )
+        bear_ev = np.array(
+            [1 if s.label in ("LH", "LL") else 0 for s in structs], dtype=np.int64
+        )
+        bull_pref = np.concatenate([[0], np.cumsum(bull_ev)])
+        bear_pref = np.concatenate([[0], np.cumsum(bear_ev)])
+        cnt = np.searchsorted(avail, np.arange(n), side="right")
+        lo = np.maximum(cnt - 6, 0)
+        b = bull_pref[cnt] - bull_pref[lo]
+        r_ = bear_pref[cnt] - bear_pref[lo]
+        tot = b + r_
+        c3 = np.where(tot > 0, 25.0 * (b - r_) / np.maximum(tot, 1), 0.0)
+
+    sa, sb, close = _col("ichi_span_a"), _col("ichi_span_b"), _col("close")
+    ok4 = np.isfinite(sa) & np.isfinite(sb) & np.isfinite(close)
+    c4 = np.where(
+        ok4,
+        np.where(close > np.maximum(sa, sb), 15.0,
+                 np.where(close < np.minimum(sa, sb), -15.0, 0.0)),
+        0.0,
+    )
+
+    score = np.clip(c1 + c2 + c3 + c4, -100.0, 100.0)
+    return (
+        pd.Series(np.abs(score), index=feats.index),
+        pd.Series(score, index=feats.index),
+    )
+
+
+def _assert_model_inputs_vary(data: "pd.DataFrame", feature_names: list[str]) -> None:
+    """فشل مغلق: أي ميزة نموذج ثابتة القيمة عبر كامل البناء تُجهض البناء.
+
+    الجذر الذي أنتج ds_aeac بميزات ميتة: البناء كان يطبع تحذيرًا ويكمل.
+    ميزات eco_* مستثناة (ليست من مداخل النموذج بأي عقد).
+    """
+    dead: list[str] = []
+    for c in feature_names:
+        if c.startswith("eco_") or c not in data.columns:
+            continue
+        s = pd.to_numeric(data[c], errors="coerce")
+        if int(s.nunique(dropna=True)) <= 1:
+            dead.append(c)
+    if dead:
+        raise SystemExit(
+            "فشل مغلق: ميزات نموذج ثابتة القيمة (ميتة) في البناء: " + ", ".join(dead)
+        )
+
+
+def _tick_symbol_variants(symbol: str) -> list[str]:
+    """صيغ الرمز المحتملة في جدول ticks (منطقي + وسيط عبر MT5_SYMBOL_ALIASES)."""
+    import os as _os
+
+    logical = str(symbol).upper().replace("/", "")
+    variants = [logical, f"{logical}s"]
+    for part in _os.getenv("MT5_SYMBOL_ALIASES", "").split(";"):
+        if "=" in part:
+            alias_logical, broker = part.split("=", 1)
+            if alias_logical.strip().upper() == logical and broker.strip():
+                variants.append(broker.strip())
+    seen: list[str] = []
+    for v in variants:
+        if v not in seen:
+            seen.append(v)
+    return seen
+
+
 def build_dataset(symbol: str, timeframe: str, db_path: str,
                   feature_names: list[str], horizon: int,
                   label_mode: str = "future1",
@@ -284,18 +395,26 @@ def build_dataset(symbol: str, timeframe: str, db_path: str,
         _cross_quality = {"source": "error", "error": str(exc),
                           "filled_zero": list(CROSS_ASSET_COLS)}
 
-    # trend composite لا يتبع cross-asset: يُشتق من شموع الذهب نفسها.
-    for _c in ("trend_strength", "trend_score"):
-        if _c not in feats.columns:
-            feats[_c] = 0.0
+    # trend composite: نفس صيغة الإنتاج لكل صف (كان يُملأ 0.0 دائمًا لأن
+    # calculate_all لا ينتجه — والخدمة الحية تحسبه فعليًا).
+    try:
+        _t_strength, _t_score = _trend_series(feats)
+        feats["trend_strength"] = _t_strength
+        feats["trend_score"] = _t_score
+    except SystemExit:
+        raise
+    except Exception as exc:
+        raise SystemExit(f"تعذّر حساب trend_* بنفس صيغة الإنتاج: {exc}") from exc
     for _c in CROSS_ASSET_COLS:
         if _c not in feats.columns:
             feats[_c] = 0.0
             if _c not in _cross_quality["filled_zero"]:
                 _cross_quality["filled_zero"].append(_c)
     if _cross_quality["filled_zero"]:
-        print(
-            "تحذير TR-09: ميزات cross-asset بلا تاريخ (ستُملأ صفراً): "
+        # فشل مغلق (2026-12-07): بناء بميزات cross-asset صفرية أنتج ds_aeac
+        # بمداخل ميتة رغم التحذير. أي عمود بلا تاريخ حقيقي الآن يُجهض البناء.
+        raise SystemExit(
+            "فشل مغلق: ميزات cross-asset بلا بيانات تاريخية حقيقية: "
             + ", ".join(_cross_quality["filled_zero"])
         )
     # عقد v3 / BUILD45: tick_intensity = log1p(n_ticks in bar) من جدول ticks.
@@ -377,6 +496,10 @@ def build_dataset(symbol: str, timeframe: str, db_path: str,
         data = pd.concat([data.reset_index(drop=True), eco.reset_index(drop=True)], axis=1)
         eco_names = ["eco_min_to_next_high", "eco_surprise_last24h", "eco_events_24h_back"]
         feature_names = list(feature_names) + [n for n in eco_names if n not in feature_names]
+
+    # فشل مغلق (2026-12-07): أي ميزة نموذج ثابتة عبر كامل البيانات تُجهض البناء
+    # بدل أن تصل للسجل والبوابة كمدخل ميت صامت كما حدث مع ds_aeac.
+    _assert_model_inputs_vary(data, feature_names)
 
     return data
 
@@ -465,31 +588,50 @@ def _tick_intensity(feats: "pd.DataFrame", db_path: str, symbol: str) -> "pd.Ser
     try:
         con = duckdb.connect(db_path, read_only=True)
         try:
+            # الرمز في جدول ticks قد يكون صيغة الوسيط (XAUUSDs) لا المنطقية —
+            # البحث بالصيغة المنطقية فقط أعاد إطارًا فارغًا فصُفِّرت الميزة
+            # بصمت (جذر من جذور ds_aeac). نجرب كل الصيغ، ونفشل بصراحة إن خلت.
+            variants = _tick_symbol_variants(symbol)
+            placeholders = ", ".join("?" for _ in variants)
+            t_min = feats["timestamp"].min()
+            t_max = feats["timestamp"].max()
             tick_df = con.execute(
-                "SELECT timestamp FROM ticks WHERE symbol=? AND timestamp <= ?",
-                [symbol, str(feats["timestamp"].max() + pd.Timedelta(minutes=5))],
+                f"SELECT timestamp FROM ticks WHERE symbol IN ({placeholders}) "
+                "AND timestamp >= ? AND timestamp <= ?",
+                [*variants,
+                 str(t_min - pd.Timedelta(days=1)),
+                 str(t_max + pd.Timedelta(minutes=5))],
             ).df()
         finally:
             con.close()
-        if not tick_df.empty and len(tick_df) > 0:
-            s = pd.to_datetime(pd.Series(tick_df["timestamp"].tolist()), utc=True)
-            tick_ns = s.dt.tz_convert("UTC").dt.tz_localize(None).to_numpy(dtype="datetime64[ns]")
-            t_ns = tick_ns.astype("datetime64[ns]").astype("int64")
-            bar_ns = (pd.to_datetime(feats["timestamp"], utc=True)
-                      .dt.tz_convert("UTC").dt.tz_localize(None)
-                      .to_numpy(dtype="datetime64[ns]")).astype("datetime64[ns]").astype("int64")
-            if len(bar_ns) > 1:
-                d = np.diff(bar_ns)
-                interval_ns = int(np.median(d[d > 0])) if bool((d > 0).any()) else int(5 * 60 * 10**9)
-            else:
-                interval_ns = int(5 * 60 * 10**9)
-            counts = (
-                np.searchsorted(t_ns, bar_ns + np.timedelta64(interval_ns, "ns"), side="right")
-                - np.searchsorted(t_ns, bar_ns, side="left")
+        if tick_df.empty:
+            raise SystemExit(
+                f"tick_intensity: لا تيكات للرمز {symbol} "
+                f"(صيغ مجرّبة: {variants}) في {db_path} — يُرفض البناء بدل صفر صامت"
             )
-            out = pd.Series(np.log1p(np.asarray(counts, dtype=np.float64)), index=idx)
-    except Exception:
-        out = pd.Series(0.0, index=idx)
+        s = pd.to_datetime(pd.Series(tick_df["timestamp"].tolist()), utc=True)
+        tick_ns = s.dt.tz_convert("UTC").dt.tz_localize(None).to_numpy(dtype="datetime64[ns]")
+        t_ns = tick_ns.astype("datetime64[ns]").astype("int64")
+        bar_ns = (pd.to_datetime(feats["timestamp"], utc=True)
+                  .dt.tz_convert("UTC").dt.tz_localize(None)
+                  .to_numpy(dtype="datetime64[ns]")).astype("datetime64[ns]").astype("int64")
+        if len(bar_ns) > 1:
+            d = np.diff(bar_ns)
+            interval_ns = int(np.median(d[d > 0])) if bool((d > 0).any()) else int(5 * 60 * 10**9)
+        else:
+            interval_ns = int(5 * 60 * 10**9)
+        # searchsorted يتطلب تيكات مرتبة زمنيًا.
+        order = np.argsort(t_ns)
+        t_sorted = t_ns[order]
+        counts = (
+            np.searchsorted(t_sorted, bar_ns + np.timedelta64(interval_ns, "ns"), side="right")
+            - np.searchsorted(t_sorted, bar_ns, side="left")
+        )
+        out = pd.Series(np.log1p(np.asarray(counts, dtype=np.float64)), index=idx)
+    except SystemExit:
+        raise
+    except Exception as exc:
+        raise SystemExit(f"tick_intensity: تعذّر قراءة التيكات من {db_path}: {exc}") from exc
     return out
 
 
@@ -639,7 +781,8 @@ def main() -> None:
                     help="أفق التسمية بالشموع (افتراضي: عقد T4 live_history)")
     ap.add_argument("--tp-atr", type=float, default=1.5)
     ap.add_argument("--sl-atr", type=float, default=1.0)
-    ap.add_argument("--cost", type=float, default=0.30, help="تكلفة ذهاب-إياب بوحدات السعر")
+    ap.add_argument("--cost", type=float, default=None,
+                    help="تكلفة ذهاب-إياب بوحدات السعر (افتراضي: السبريد المقاس من shared.spread_reference)")
     ap.add_argument("--with-spread", action="store_true", help="إضافة ميزة السبريد الحقيقي (نطاق 2026-01-28+)")
     ap.add_argument("--with-economic", action="store_true", help="T16.6: ميزات التقويم الاقتصادي من economic_events")
     args = ap.parse_args()
@@ -654,6 +797,17 @@ def main() -> None:
     args.source_db = source_db_path(args.source_db)
     print(f"[build] source(OHLCV)={args.source_db} -> dataset={args.db}")
     horizon = args.horizon if args.horizon is not None else LABEL_HORIZONS_BARS["live_history"]
+    if args.cost is None:
+        # الافتراضي القديم 0.30 كان رقمًا مفترضًا؛ الآن السبريد المقاس فعليًا
+        # (shared.spread_reference) للرمز — و0.30 احتياط موثّق عند غياب القياس.
+        try:
+            from shared.spread_reference import reference_spread_price
+
+            _measured = reference_spread_price(args.symbol)
+        except Exception:
+            _measured = None
+        args.cost = float(_measured) if _measured else 0.30
+        print(f"[build] cost={args.cost} ({'measured spread' if _measured else 'fallback 0.30'})")
     label_config = {"mode": args.label_mode, "horizon": horizon,
                     "tp_atr": args.tp_atr, "sl_atr": args.sl_atr, "cost": args.cost,
                     "with_spread": args.with_spread,
