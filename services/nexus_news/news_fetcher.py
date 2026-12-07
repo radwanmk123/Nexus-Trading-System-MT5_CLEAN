@@ -306,7 +306,7 @@ class NewsFetcher:
     async def fetch_kitco_rss(self, limit: int = 20) -> list[NewsItem]:
         """Fetch latest headlines from Kitco RSS feed (no API key required)."""
         client = await self._get_client()
-        url = os.getenv("KITCO_RSS_URL", "http://news.kitco.com/rss/?paged=1")
+        url = os.getenv("KITCO_RSS_URL", "https://news.kitco.com/rss/kitconewsfeed.xml")
         try:
             resp = await client.get(url, headers={"User-Agent": "Nexus/1.0"})
             resp.raise_for_status()
