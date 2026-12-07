@@ -492,7 +492,9 @@ def build_dataset(symbol: str, timeframe: str, db_path: str,
 
     # T16.6: ميزات التقويم الاقتصادي (جدول economic_events — P16.5)
     if with_economic:
-        eco = economic_features(db_path, data["timestamp"])
+        # المصدر هو قاعدة الشموع (read_db) حيث يعيش economic_events — كان يقرأ
+        # من قاعدة التدريب الهدف فتنهار أو تُصفَّر الميزات (2026-12-07).
+        eco = economic_features(read_db, data["timestamp"])
         data = pd.concat([data.reset_index(drop=True), eco.reset_index(drop=True)], axis=1)
         eco_names = ["eco_min_to_next_high", "eco_surprise_last24h", "eco_events_24h_back"]
         feature_names = list(feature_names) + [n for n in eco_names if n not in feature_names]
@@ -577,62 +579,79 @@ def economic_features(db_path: str, timestamps: pd.Series) -> pd.DataFrame:
 def _tick_intensity(feats: "pd.DataFrame", db_path: str, symbol: str) -> "pd.Series":
     """tick_intensity = log1p(number of source ticks within the bar) (BUILD45).
 
-    Point-in-time: every bar uses only its own completed interval from the
-    source ``ticks`` table (no future information). Bars without ticks get 0.0
-    (finite), mirroring the live fallback policy.
+    Point-in-time: every bar uses only its own completed interval (no future
+    information). Primary source is ``spread_by_minute.n_ticks`` (full broker
+    tick counts from 2026-01-28) because the live ``ticks`` table only holds
+    poll-sampled ticks from Oct 2026 — using it alone would zero most of the
+    history. Falls back to the ``ticks`` table; fails loudly if both are empty
+    instead of silently zero-filling (a root cause of ds_aeac's dead inputs).
     """
     import duckdb
 
     idx = feats.index
-    out = pd.Series(0.0, index=idx)
+    variants = _tick_symbol_variants(symbol)
+    placeholders = ", ".join("?" for _ in variants)
+    t_min = feats["timestamp"].min()
+    t_max = feats["timestamp"].max()
+    bar_ns = (pd.to_datetime(feats["timestamp"], utc=True)
+              .dt.tz_convert("UTC").dt.tz_localize(None)
+              .to_numpy(dtype="datetime64[ns]")).astype("datetime64[ns]").astype("int64")
+    if len(bar_ns) > 1:
+        d = np.diff(bar_ns)
+        interval_ns = int(np.median(d[d > 0])) if bool((d > 0).any()) else int(5 * 60 * 10**9)
+    else:
+        interval_ns = int(5 * 60 * 10**9)
+    lo = str(t_min - pd.Timedelta(days=1))
+    hi = str(t_max + pd.Timedelta(minutes=5))
+
+    con = duckdb.connect(db_path, read_only=True)
     try:
-        con = duckdb.connect(db_path, read_only=True)
+        # ── Primary: spread_by_minute.n_ticks (full broker ticks) ──
         try:
-            # الرمز في جدول ticks قد يكون صيغة الوسيط (XAUUSDs) لا المنطقية —
-            # البحث بالصيغة المنطقية فقط أعاد إطارًا فارغًا فصُفِّرت الميزة
-            # بصمت (جذر من جذور ds_aeac). نجرب كل الصيغ، ونفشل بصراحة إن خلت.
-            variants = _tick_symbol_variants(symbol)
-            placeholders = ", ".join("?" for _ in variants)
-            t_min = feats["timestamp"].min()
-            t_max = feats["timestamp"].max()
+            spr = con.execute(
+                f"SELECT minute, n_ticks FROM spread_by_minute "
+                f"WHERE symbol IN ({placeholders}) AND minute >= ? AND minute <= ?",
+                [*variants, lo, hi],
+            ).df()
+        except Exception:
+            spr = pd.DataFrame()
+        if not spr.empty:
+            spr["minute"] = pd.to_datetime(spr["minute"], utc=True).dt.tz_localize(None)
+            per_min = spr.groupby("minute")["n_ticks"].sum().sort_index()
+            m_ns = per_min.index.to_numpy(dtype="datetime64[ns]").astype("datetime64[ns]").astype("int64")
+            cum = np.concatenate([[0.0], np.cumsum(per_min.to_numpy(dtype=np.float64))])
+            end_ns = bar_ns + np.timedelta64(interval_ns, "ns").astype("datetime64[ns]").astype("int64")
+            counts = (
+                cum[np.searchsorted(m_ns, end_ns, side="left")]
+                - cum[np.searchsorted(m_ns, bar_ns, side="left")]
+            )
+            return pd.Series(np.log1p(np.asarray(counts, dtype=np.float64)), index=idx)
+
+        # ── Fallback: raw ticks table (poll-sampled live ticks) ──
+        try:
             tick_df = con.execute(
                 f"SELECT timestamp FROM ticks WHERE symbol IN ({placeholders}) "
                 "AND timestamp >= ? AND timestamp <= ?",
-                [*variants,
-                 str(t_min - pd.Timedelta(days=1)),
-                 str(t_max + pd.Timedelta(minutes=5))],
+                [*variants, lo, hi],
             ).df()
-        finally:
-            con.close()
-        if tick_df.empty:
-            raise SystemExit(
-                f"tick_intensity: لا تيكات للرمز {symbol} "
-                f"(صيغ مجرّبة: {variants}) في {db_path} — يُرفض البناء بدل صفر صامت"
-            )
-        s = pd.to_datetime(pd.Series(tick_df["timestamp"].tolist()), utc=True)
-        tick_ns = s.dt.tz_convert("UTC").dt.tz_localize(None).to_numpy(dtype="datetime64[ns]")
-        t_ns = tick_ns.astype("datetime64[ns]").astype("int64")
-        bar_ns = (pd.to_datetime(feats["timestamp"], utc=True)
-                  .dt.tz_convert("UTC").dt.tz_localize(None)
-                  .to_numpy(dtype="datetime64[ns]")).astype("datetime64[ns]").astype("int64")
-        if len(bar_ns) > 1:
-            d = np.diff(bar_ns)
-            interval_ns = int(np.median(d[d > 0])) if bool((d > 0).any()) else int(5 * 60 * 10**9)
-        else:
-            interval_ns = int(5 * 60 * 10**9)
-        # searchsorted يتطلب تيكات مرتبة زمنيًا.
-        order = np.argsort(t_ns)
-        t_sorted = t_ns[order]
-        counts = (
-            np.searchsorted(t_sorted, bar_ns + np.timedelta64(interval_ns, "ns"), side="right")
-            - np.searchsorted(t_sorted, bar_ns, side="left")
+        except Exception as exc:
+            raise SystemExit(f"tick_intensity: تعذّر قراءة التيكات من {db_path}: {exc}") from exc
+    finally:
+        con.close()
+
+    if tick_df.empty:
+        raise SystemExit(
+            f"tick_intensity: لا تيكات للرمز {symbol} "
+            f"(صيغ مجرّبة: {variants}) في {db_path} — يُرفض البناء بدل صفر صامت"
         )
-        out = pd.Series(np.log1p(np.asarray(counts, dtype=np.float64)), index=idx)
-    except SystemExit:
-        raise
-    except Exception as exc:
-        raise SystemExit(f"tick_intensity: تعذّر قراءة التيكات من {db_path}: {exc}") from exc
-    return out
+    s = pd.to_datetime(pd.Series(tick_df["timestamp"].tolist()), utc=True)
+    tick_ns = s.dt.tz_convert("UTC").dt.tz_localize(None).to_numpy(dtype="datetime64[ns]")
+    t_ns = np.sort(tick_ns.astype("datetime64[ns]").astype("int64"))
+    counts = (
+        np.searchsorted(t_ns, bar_ns + np.timedelta64(interval_ns, "ns"), side="right")
+        - np.searchsorted(t_ns, bar_ns, side="left")
+    )
+    return pd.Series(np.log1p(np.asarray(counts, dtype=np.float64)), index=idx)
 
 
 def prepare_dataset_splits(data: pd.DataFrame, horizon_bars: int) -> pd.DataFrame:
@@ -823,6 +842,21 @@ def main() -> None:
         for n in ("eco_min_to_next_high", "eco_surprise_last24h", "eco_events_24h_back"):
             if n not in feature_names:
                 feature_names.append(n)
+    # الترتيب القياسي للعقد: الهاش والبوابة يعتمدان ترتيب العقد الحرفي؛
+    # إلحاق eco/spread في النهاية كان ينتج بصمة غير معروفة (0553 بدل a8c18a)
+    # فيرفض التسجيل الهوية المعاد حسابها (2026-12-07).
+    try:
+        from services.nexus_ml.dataset_gate import (
+            BUILD_FEATURE_NAMES_45,
+            MODEL_INPUT_FEATURE_NAMES_42,
+        )
+
+        for _contract in (BUILD_FEATURE_NAMES_45, MODEL_INPUT_FEATURE_NAMES_42):
+            if set(feature_names) == set(_contract):
+                feature_names = list(_contract)
+                break
+    except Exception:
+        pass
     fhash = feature_schema_hash(args.symbol, feature_names)
 
     data = build_dataset(args.symbol, args.timeframe, args.db, feature_names,
@@ -842,14 +876,18 @@ def main() -> None:
                            args.data_source, label_config)
 
     # لا استبدال صامت لنفس dataset_id (إعادة بناء = نفس الأرقام حسباً)
-    con = duckdb.connect(args.db, read_only=True)
-    try:
-        tables = {r[0] for r in con.execute('SHOW TABLES').fetchall()}
-        existing = con.execute(
-            "SELECT COUNT(*) FROM training_dataset WHERE dataset_id=?", [ds_id]
-        ).fetchone()[0] if "training_dataset" in tables else 0
-    finally:
-        con.close()
+    # قاعدة جديدة كليًا لا توجد بعد — الاتصال read_only عليها يرمي IOException.
+    if Path(args.db).exists():
+        con = duckdb.connect(args.db, read_only=True)
+        try:
+            tables = {r[0] for r in con.execute('SHOW TABLES').fetchall()}
+            existing = con.execute(
+                "SELECT COUNT(*) FROM training_dataset WHERE dataset_id=?", [ds_id]
+            ).fetchone()[0] if "training_dataset" in tables else 0
+        finally:
+            con.close()
+    else:
+        existing = 0
 
     if existing == len(data) and not args.rebuild:
         print(f"dataset موجود مسبقاً — إعادة البناء حتمية: {ds_id}")

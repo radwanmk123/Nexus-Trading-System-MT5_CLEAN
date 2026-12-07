@@ -89,17 +89,21 @@ class NewsFetcher:
         newsapi_key: str = "",
         gnews_key: str = "",
         newsdata_key: str = "",
+        finnhub_key: str = "",
         cache_ttl_sec: int = 120,
     ):
         self._newsapi_key = newsapi_key
         self._gnews_key = gnews_key
         self._newsdata_key = newsdata_key
+        self._finnhub_key = finnhub_key
         self._cache_ttl = cache_ttl_sec
 
         self._newsapi_limiter = _RateLimiter(calls_per_minute=25)
         self._gnews_limiter = _RateLimiter(calls_per_minute=10)
         # NewsData.io free plan: 30 requests / 15 min (= 2/min) + 200 credits/day
         self._newsdata_limiter = _RateLimiter(calls_per_minute=2)
+        # Finnhub free tier: 60 calls/min — we poll once per cycle anyway.
+        self._finnhub_limiter = _RateLimiter(calls_per_minute=30)
 
         self._seen_hashes: dict[str, float] = {}
         self._client: httpx.AsyncClient | None = None
@@ -342,6 +346,53 @@ class NewsFetcher:
         log.debug("kitco_rss_fetched", count=len(items))
         return items
 
+    # ── Finnhub ──────────────────────────────────────────────────────────
+
+    async def fetch_finnhub(self) -> list[NewsItem]:
+        """Finnhub forex headlines (category=forex) — مصدر إضافي بلا معلمة بحث."""
+        if not self._finnhub_key:
+            log.warning("finnhub_key not configured — skipping Finnhub")
+            return []
+
+        await self._finnhub_limiter.acquire()
+        client = await self._get_client()
+        try:
+            resp = await client.get(
+                "https://finnhub.io/api/v1/news",
+                params={"category": "forex", "token": self._finnhub_key},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except httpx.HTTPStatusError as exc:
+            log.error("finnhub_error", status=exc.response.status_code)
+            return []
+        except Exception as exc:
+            log.error("finnhub_http_error", error=str(exc))
+            return []
+
+        items: list[NewsItem] = []
+        if isinstance(data, list):
+            for it in data[:20]:
+                headline = str(it.get("headline") or "").strip()
+                if not headline:
+                    continue
+                try:
+                    ts = datetime.fromtimestamp(
+                        float(it.get("datetime") or 0), tz=timezone.utc
+                    )
+                except Exception:
+                    ts = datetime.now(timezone.utc)
+                text = headline + " " + str(it.get("summary") or "")
+                items.append(NewsItem(
+                    headline=headline,
+                    source=f"finnhub:{it.get('source') or 'finnhub'}",
+                    timestamp=ts,
+                    affected_currencies=_map_currencies(text),
+                    sentiment=_map_sentiment(it.get("sentiment")),
+                ))
+        log.debug("finnhub_fetched", count=len(items))
+        return items
+
     # ── Aggregator ───────────────────────────────────────────────────────────
 
     async def fetch_all(self, symbols: list[str]) -> list[NewsItem]:
@@ -351,6 +402,8 @@ class NewsFetcher:
 
         # Free RSS source (no API key) — fetched once per poll.
         tasks.append(asyncio.create_task(self.fetch_kitco_rss(20)))
+        # Finnhub category feed — once per poll (no per-symbol query param).
+        tasks.append(asyncio.create_task(self.fetch_finnhub()))
 
         for q in queries:
             tasks.append(asyncio.create_task(self.fetch_newsapi(q)))

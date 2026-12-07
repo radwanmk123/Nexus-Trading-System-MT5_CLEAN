@@ -58,6 +58,7 @@ REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
 NEWSAPI_KEY = os.getenv("NEWSAPI_KEY", "")
 GNEWS_KEY = os.getenv("GNEWS_KEY", "")
 NEWSDATA_KEY = os.getenv("NEWSDATA_KEY", "")
+FINNHUB_API_KEY = os.getenv("FINNHUB_API_KEY", "")
 USE_FINBERT = os.getenv("USE_FINBERT", "true").lower() == "true"
 NEWS_POLL_SEC = int(os.getenv("NEWS_POLL_SEC", "30"))
 CALENDAR_POLL_SEC = int(os.getenv("CALENDAR_POLL_SEC", "300"))
@@ -128,6 +129,7 @@ async def lifespan(app: FastAPI):
         newsapi_key=NEWSAPI_KEY,
         gnews_key=GNEWS_KEY,
         newsdata_key=NEWSDATA_KEY,
+        finnhub_key=FINNHUB_API_KEY,
     )
     _calendar = CalendarParser()
     _sentiment = SocialSentiment(use_finbert=USE_FINBERT)

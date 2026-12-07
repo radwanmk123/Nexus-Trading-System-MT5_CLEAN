@@ -134,7 +134,8 @@ def _inspect_dataset(db_path: str, dataset_id: str) -> dict:
         # معروف نُعيد ترتيب العقد نفسه (وهو ما تتحقق منه البوابة حرفياً).
         gate = _gate_module()
         filled = set(fcols)
-        for contract in (gate.BUILD_FEATURE_NAMES_45, gate.BUILD_FEATURE_NAMES_43):
+        for contract in (gate.BUILD_FEATURE_NAMES_45, gate.BUILD_FEATURE_NAMES_43,
+                         gate.MODEL_INPUT_FEATURE_NAMES_42, gate.MODEL_INPUT_FEATURE_NAMES_40):
             if filled == set(contract):
                 fcols = list(contract)
                 break
@@ -207,6 +208,9 @@ def register(args) -> int:
         "approved_by": None,
         "approved_at": None,
         "data_source": args.data_source,
+        "source_database": args.data_source,
+        "source_table": "ohlcv",
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
         "dataset_row_count": info["dataset_row_count"],
         "split_ratios_json": json.dumps(SPLIT_RATIOS),
         "dataset_min_ts": info["dataset_min_ts"],
@@ -227,7 +231,7 @@ def register(args) -> int:
     if not row["content_hash"]:
         row["content_hash"] = gate.content_hash(args.db, args.dataset_id)
 
-    print(json.dumps({k: (str(v) if k.endswith("_ts") else v) for k, v in row.items()},
+    print(json.dumps({k: (str(v) if k.endswith("_ts") or isinstance(v, datetime) else v) for k, v in row.items()},
                      ensure_ascii=False, indent=1))
     if args.dry_run or not args.confirm:
         print("\n[dry-run] لم تُكتب أي بيانات. أضف --confirm للكتابة.")
