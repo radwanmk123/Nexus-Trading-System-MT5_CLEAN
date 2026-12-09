@@ -35,6 +35,83 @@ def _ms(t: dict[str, Any], key_msc: str, key_s: str) -> int:
     return ms
 
 
+def _parse_time(value: Any) -> datetime | None:
+    """Best-effort parse of a trade timestamp (ISO string, epoch, datetime).
+
+    Returns a tz-aware UTC datetime, or ``None`` when the value is absent,
+    zero, or unparseable. Never falls back to ``now`` — callers must be able
+    to tell "unknown" apart from "closed instantly".
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        s = str(value).strip()
+        if not s or s in {"0", "0.0", "None", "nan", "NaT"}:
+            return None
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                dt = datetime.fromtimestamp(float(s), tz=timezone.utc)
+            except (ValueError, OverflowError, OSError):
+                return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def resolve_trade_times(
+    *,
+    opened_raw: Any,
+    closed_fallback: datetime,
+    journal_opened: datetime | None = None,
+    journal_closed: datetime | None = None,
+) -> tuple[datetime, datetime, float, str]:
+    """Resolve ``(opened_at, closed_at, duration_s, source)`` for a close event.
+
+    Why this exists
+    ---------------
+    The TRADE_CLOSE consumer used to set ``closed_at = now`` and fall back to
+    ``now`` for a missing ``opened_at``. That silently produced **fake
+    zero-duration trades** (opened_at == closed_at == ingestion time), which
+    made every duration/exit analysis wrong.
+
+    Trust order for the timestamps:
+
+    1. the event's own ``opened_at`` (real broker/engine time);
+    2. the execution journal (earliest IN deal / latest OUT deal == broker truth);
+    3. unknown -> ``opened_at = closed_at`` and ``duration_s = 0``, flagged
+       with ``source="unknown"`` so it is never mistaken for a real instant fill.
+
+    A cleared/zero/epoch value is treated as *missing*, not as a real time.
+    """
+    closed = _parse_time(closed_fallback) or datetime.now(timezone.utc)
+    j_open = _parse_time(journal_opened)
+    j_close = _parse_time(journal_closed)
+    if j_close is not None and j_close <= closed:
+        closed = j_close
+
+    opened = _parse_time(opened_raw)
+    source = "event"
+
+    # An open time that is absent, zero, or identical to the close is not
+    # trustworthy: prefer the broker's IN-deal time when we have it.
+    if opened is None:
+        source = "journal" if j_open is not None else "unknown"
+        opened = j_open or closed
+    elif opened >= closed and j_open is not None and j_open < closed:
+        source = "journal"
+        opened = j_open
+
+    if opened > closed:
+        opened = closed
+        source = "clamped"
+
+    return opened, closed, max(0.0, (closed - opened).total_seconds()), source
+
+
 def fill_missing_fields(
     existing: dict[str, Any] | None,
     mt5: dict[str, Any] | None,

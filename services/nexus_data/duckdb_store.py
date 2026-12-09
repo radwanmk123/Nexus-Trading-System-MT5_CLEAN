@@ -603,6 +603,43 @@ class DataStore:
             "journal_positions": len(built),
         }
 
+    async def get_position_deal_times(
+        self,
+        *,
+        position_id: int | None = None,
+        deal_ticket: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Broker IN/OUT deal times for one position, from the execution journal.
+
+        This is the authoritative source for a trade's real open/close time
+        (MT5 deal history), used when a TRADE_CLOSE event arrives without a
+        usable ``opened_at``. Returns ``None`` when the journal has no rows
+        for that position — callers must then mark the duration unknown
+        instead of inventing one.
+        """
+        conditions: list[str] = []
+        params: list[Any] = []
+        if position_id:
+            conditions.append("position_id = ?")
+            params.append(int(position_id))
+        elif deal_ticket:
+            conditions.append("deal_ticket = ?")
+            params.append(int(deal_ticket))
+        else:
+            return None
+
+        rows = await self._fetch(
+            "SELECT MIN(time), MAX(time) FROM execution_journal_deals WHERE "
+            + " AND ".join(conditions),
+            tuple(params),
+        )
+        if not rows:
+            return None
+        first, last = rows[0]
+        if first is None and last is None:
+            return None
+        return {"opened_at": first, "closed_at": last}
+
     async def get_traded_symbols(self) -> list[str]:
         """D-03: distinct symbols with closed trades (journal refresh targets).
 

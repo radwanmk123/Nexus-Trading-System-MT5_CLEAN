@@ -295,31 +295,38 @@ async def _trade_close_consumer() -> None:
                             continue
 
                         now = datetime.now(timezone.utc)
-                        opened_str = (
-                            raw.get("opened_at")
-                            or raw.get("data.opened_at")
-                            or raw.get("timestamp")
-                            or now.isoformat()
-                        )
-                        if not opened_str or opened_str == "0" or opened_str == "":
-                            opened_str = now.isoformat()
+
+                        # Real open/close times. The event's own opened_at is
+                        # trusted first; when it is missing/zero/equal to the
+                        # close (the old silent bug that produced fake
+                        # duration_s=0 rows) the broker's IN/OUT deal times
+                        # from the execution journal are used instead.
+                        # `raw["timestamp"]` is the PUBLISH time, not the open
+                        # time, so it is only a close-time hint.
+                        from .execution_journal import resolve_trade_times
+
+                        journal_times = None
                         try:
-                            opened_at = datetime.fromisoformat(str(opened_str).replace("Z", "+00:00"))
-                            if opened_at.tzinfo is None:
-                                opened_at = opened_at.replace(tzinfo=timezone.utc)
-                        except Exception:
-                            opened_at = now
-                        closed_at = now
-                        # Broker clocks can drift/skew (server-time epochs); a
-                        # future opened_at would store negative durations.
-                        if opened_at > closed_at:
-                            await log.awarning(
-                                "trade_consumer.opened_after_closed",
-                                trade_id=trade_id,
-                                opened_at=str(opened_at),
+                            journal_times = await data_store.get_position_deal_times(
+                                position_id=position_id, deal_ticket=deal_ticket,
                             )
-                            opened_at = closed_at
-                        duration_s = max(0.0, (closed_at - opened_at).total_seconds())
+                        except Exception:
+                            journal_times = None
+
+                        opened_at, closed_at, duration_s, time_source = resolve_trade_times(
+                            opened_raw=raw.get("opened_at") or raw.get("data.opened_at"),
+                            closed_fallback=raw.get("timestamp") or now,
+                            journal_opened=(journal_times or {}).get("opened_at"),
+                            journal_closed=(journal_times or {}).get("closed_at"),
+                        )
+                        if time_source == "unknown":
+                            await log.awarning(
+                                "trade_consumer.unknown_open_time",
+                                trade_id=trade_id,
+                                position_id=position_id,
+                                deal_ticket=deal_ticket,
+                                detail="duration stored as 0 (unknown, not instant)",
+                            )
 
                         strategy = str(
                             raw.get("data.strategy", "")

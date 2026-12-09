@@ -1,0 +1,141 @@
+[1mdiff --git a/docs/DATASET_T6.json b/docs/DATASET_T6.json[m
+[1mindex 6c52cf2..490719c 100644[m
+[1m--- a/docs/DATASET_T6.json[m
+[1m+++ b/docs/DATASET_T6.json[m
+[36m@@ -1,19 +1,19 @@[m
+ {[m
+[31m- "dataset_id": "ds_aeac0989781c07b48734354a",[m
+[32m+[m[32m "dataset_id": "ds_367f4d1ab8994feaf05fa33e",[m
+  "stored": {[m
+[31m-  "stored_rows": 45420,[m
+[31m-  "train": 31794,[m
+[31m-  "val": 6812,[m
+[31m-  "test": 6814[m
+[32m+[m[32m  "stored_rows": 46177,[m
+[32m+[m[32m  "train": 32324,[m
+[32m+[m[32m  "val": 6925,[m
+[32m+[m[32m  "test": 6928[m
+  },[m
+  "distribution": {[m
+[31m-  "up": 22530,[m
+[31m-  "down": 22890,[m
+[31m-  "total": 45420,[m
+[31m-  "up_ratio": 0.496,[m
+[31m-  "down_ratio": 0.504[m
+[32m+[m[32m  "up": 22899,[m
+[32m+[m[32m  "down": 23278,[m
+[32m+[m[32m  "total": 46177,[m
+[32m+[m[32m  "up_ratio": 0.4959,[m
+[32m+[m[32m  "down_ratio": 0.5041[m
+  },[m
+[31m- "feature_schema_hash": "a8c18a179fa9aefb",[m
+[32m+[m[32m "feature_schema_hash": "055324bfcb4377d9",[m
+  "ts_min": "2026-01-28 02:00:00",[m
+  "ts_max": "2026-10-28 02:35:00",[m
+  "schema_version": 2[m
+[1mdiff --git a/migrations/approve_dataset.py b/migrations/approve_dataset.py[m
+[1mindex c99684f..9c133cc 100644[m
+[1m--- a/migrations/approve_dataset.py[m
+[1m+++ b/migrations/approve_dataset.py[m
+[36m@@ -134,7 +134,8 @@[m [mdef _inspect_dataset(db_path: str, dataset_id: str) -> dict:[m
+         # معروف نُعيد ترتيب العقد نفسه (وهو ما تتحقق منه البوابة حرفياً).[m
+         gate = _gate_module()[m
+         filled = set(fcols)[m
+[31m-        for contract in (gate.BUILD_FEATURE_NAMES_45, gate.BUILD_FEATURE_NAMES_43):[m
+[32m+[m[32m        for contract in (gate.BUILD_FEATURE_NAMES_45, gate.BUILD_FEATURE_NAMES_43,[m
+[32m+[m[32m                         gate.MODEL_INPUT_FEATURE_NAMES_42, gate.MODEL_INPUT_FEATURE_NAMES_40):[m
+             if filled == set(contract):[m
+                 fcols = list(contract)[m
+                 break[m
+[36m@@ -207,6 +208,9 @@[m [mdef register(args) -> int:[m
+         "approved_by": None,[m
+         "approved_at": None,[m
+         "data_source": args.data_source,[m
+[32m+[m[32m        "source_database": args.data_source,[m
+[32m+[m[32m        "source_table": "ohlcv",[m
+[32m+[m[32m        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),[m
+         "dataset_row_count": info["dataset_row_count"],[m
+         "split_ratios_json": json.dumps(SPLIT_RATIOS),[m
+         "dataset_min_ts": info["dataset_min_ts"],[m
+[36m@@ -227,7 +231,7 @@[m [mdef register(args) -> int:[m
+     if not row["content_hash"]:[m
+         row["content_hash"] = gate.content_hash(args.db, args.dataset_id)[m
+ [m
+[31m-    print(json.dumps({k: (str(v) if k.endswith("_ts") else v) for k, v in row.items()},[m
+[32m+[m[32m    print(json.dumps({k: (str(v) if k.endswith("_ts") or isinstance(v, datetime) else v) for k, v in row.items()},[m
+                      ensure_ascii=False, indent=1))[m
+     if args.dry_run or not args.confirm:[m
+         print("\n[dry-run] لم تُكتب أي بيانات. أضف --confirm للكتابة.")[m
+[1mdiff --git a/scripts/build_training_dataset.py b/scripts/build_training_dataset.py[m
+[1mindex a07e9a6..86a87ce 100644[m
+[1m--- a/scripts/build_training_dataset.py[m
+[1m+++ b/scripts/build_training_dataset.py[m
+[36m@@ -492,7 +492,9 @@[m [mdef build_dataset(symbol: str, timeframe: str, db_path: str,[m
+ [m
+     # T16.6: ميزات التقويم الاقتصادي (جدول economic_events — P16.5)[m
+     if with_economic:[m
+[31m-        eco = economic_features(db_path, data["timestamp"])[m
+[32m+[m[32m        # المصدر هو قاعدة الشموع (read_db) حيث يعيش economic_events — كان يقرأ[m
+[32m+[m[32m        # من قاعدة التدريب الهدف فتنهار أو تُصفَّر الميزات (2026-12-07).[m
+[32m+[m[32m        eco = economic_features(read_db, data["timestamp"])[m
+         data = pd.concat([data.reset_index(drop=True), eco.reset_index(drop=True)], axis=1)[m
+         eco_names = ["eco_min_to_next_high", "eco_surprise_last24h", "eco_events_24h_back"][m
+         feature_names = list(feature_names) + [n for n in eco_names if n not in feature_names][m
+[36m@@ -577,62 +579,79 @@[m [mdef economic_features(db_path: str, timestamps: pd.Series) -> pd.DataFrame:[m
+ def _tick_intensity(feats: "pd.DataFrame", db_path: str, symbol: str) -> "pd.Series":[m
+     """tick_intensity = log1p(number of source ticks within the bar) (BUILD45).[m
+ [m
+[31m-    Point-in-time: every bar uses only its own completed interval from the[m
+[31m-    source ``ticks`` table (no future information). Bars without ticks get 0.0[m
+[31m-    (finite), mirroring the live fallback policy.[m
+[32m+[m[32m    Point-in-time: every bar uses only its own completed interval (no future[m
+[32m+[m[32m    information). Primary source is ``spread_by_minute.n_ticks`` (full broker[m
+[32m+[m[32m    tick counts from 2026-01-28) because the live ``ticks`` table only holds[m
+[32m+[m[32m    poll-sampled ticks from Oct 2026 — using it alone would zero most of the[m
+[32m+[m[32m    history. Falls back to the ``ticks`` table; fails loudly if both are empty[m
+[32m+[m[32m    instead of silently zero-filling (a root cause of ds_aeac's dead inputs).[m
+     """[m
+     import duckdb[m
+ [m
+     idx = feats.index[m
+[31m-    out = pd.Series(0.0, index=idx)[m
+[32m+[m[32m    variants = _tick_symbol_variants(symbol)[m
+[32m+[m[32m    placeholders = ", ".join("?" for _ in variants)[m
+[32m+[m[32m    t_min = feats["timestamp"].min()[m
+[32m+[m[32m    t_max = feats["timestamp"].max()[m
+[32m+[m[32m    bar_ns = (pd.to_datetime(feats["timestamp"], utc=True)[m
+[32m+[m[32m              .dt.tz_convert("UTC").dt.tz_localize(None)[m
+[32m+[m[32m              .to_numpy(dtype="datetime64[ns]")).astype("datetime64[ns]").astype("int64")[m
+[32m+[m[32m    if len(bar_ns) > 1:[m
+[32m+[m[32m        d = np.diff(bar_ns)[m
+[32m+[m[32m        interval_ns = int(np.median(d[d > 0])) if bool((d > 0).any()) else int(5 * 60 * 10**9)[m
+[32m+[m[32m    else:[m
+[32m+[m[32m        interval_ns = int(5 * 60 * 10**9)[m
+[32m+[m[32m    lo = str(t_min - pd.Timedelta(days=1))[m
+[32m+[m[32m    hi = str(t_max + pd.Timedelta(minutes=5))[m
+[32m+[m
+[32m+[m[32m    con = duckdb.connect(db_path, read_only=True)[m
+     try:[m
+[31m-        con = duckdb.connect(db_path, read_only=True)[m
+[32m+[m[32m        # ── Primary: spread_by_minute.n_ticks (full broker ticks) ──[m
+[32m+[m[32m        try:[m
+[32m+[m[32m            spr = con.execute([m
+[32m+[m[32m                f"SELECT minute, n_ticks FROM spread_by_minute "[m
+[32m+[m[32m                f"WHERE symbol IN ({placeholders}) AND minute >= ? AND minute <= ?",[m
+[32m+[m[32m                [*variants, lo, hi],[m
+[32m+[m[32m            ).df()[m
+[32m+[m[32m        except Exception:[m
+[32m+[m[32m            spr = pd.DataFrame()[m
+[32m+[m[32m        if not spr.empty:[m
+[32m+[m[32m            spr["minute"] = pd.to_datetime(spr["minute"], utc=True).dt.tz_localize(None)[m
+[32m+[m[32m            per_min = spr.groupby("minute")["n_ticks"].sum().sort_index()[m
+[32m+[m[32m            m_ns = per_min.index.to_numpy(dtype="datetime64[ns]").astype("datetime64[ns]").astype("int64")[m
+[32m+[m[32m            cum = np.concatenate([[0.0], np.cumsum(per_min.to_numpy(dtype=np.float64))])[m
+[32m+[m[32m            end_ns = bar_ns + np.timedelta64(interval_ns, "ns").astype("datetime64[ns]").astype("int64")[m
+[32m+[m[32m            counts = ([m
+[32m+[m[32m                cum[np.searchsorted(m_ns, end_ns, side="left")][m
+[32m+[m[32m                - cum[np.searchsorted(m_ns, bar_ns, side="left")][m
+[32m+[m[32m            )[m
+[32m+[m[32m            return pd.Series(np.log1p(np.asarray(counts, dtype=np.float64)), index=idx)[m
+[32m+[m
+[32m+[m[32m        # ── Fallback: raw ticks table (poll-sampled live ticks)

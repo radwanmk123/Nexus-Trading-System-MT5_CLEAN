@@ -55,8 +55,12 @@ foreach ($path in @($Python, $ManagerScript, $EnvFile, $DashboardBuild, (Join-Pa
 }
 
 $modeLine = Get-Content $EnvFile | Where-Object { $_ -match '^\s*NEXUS_TRADING_MODE\s*=' } | Select-Object -Last 1
-if (-not $modeLine -or $modeLine -notmatch '^\s*NEXUS_TRADING_MODE\s*=\s*paper\s*(#.*)?$') {
-    Stop-WithMessage 'The .env file must explicitly contain NEXUS_TRADING_MODE=paper. No services were started.'
+# Binary mode gate (2026-12-08, operator-requested): accept paper OR live
+# explicitly; anything else (missing/typo/empty) still fails closed. Live
+# orders go to whatever MT5 account is logged in — the operator confirmed
+# that account is a DEMO account before switching.
+if (-not $modeLine -or $modeLine -notmatch '^\s*NEXUS_TRADING_MODE\s*=\s*(paper|live)\s*(#.*)?$') {
+    Stop-WithMessage 'The .env file must explicitly contain NEXUS_TRADING_MODE=paper or =live. No services were started.'
 }
 
 New-Item -ItemType Directory -Force -Path $Runtime, $Logs | Out-Null
