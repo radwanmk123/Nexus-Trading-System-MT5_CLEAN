@@ -32,7 +32,8 @@ from shared.nexus_trades import is_nexus_comment, partition_positions
 from shared.redis_client import RedisClient
 from shared.stream_retry import StreamRetryPolicy, handle_stream_message_failure
 from shared.kill_switch import clear_kill_switch, kill_switch_reason, read_kill_switch, set_kill_switch
-from shared.sessions import detect_session_now
+from shared.sessions import detect_session_now, is_session_tradeable
+from shared.sessions import ALLOW_OFF_HOURS, TRADEABLE_SESSIONS
 from shared import runtime_settings
 
 import time as _time_mod
@@ -124,6 +125,98 @@ async def _count_open_positions() -> int:
     return 0
 
 
+# ── Decision-engine gate — one policy for BOTH entry paths ───────────────────
+# 2026-12-10 evidence: the signal stream ran `decide()` but the REST path
+# (`POST /api/risk/evaluate` → `_evaluate_proposal`) did not, so the agent
+# graph FILLED ticket 47958695 while nexus-risk rejected the SAME
+# correlation_id (7cc549c456ee) with "regime=RANGING not tradable".
+# The gate now lives here once: the stream path and every REST caller go
+# through the same function, so a trade cannot pass one gate and fail the other.
+DECISION_TF = os.getenv("NEXUS_DECISION_OPERATIONAL_TF", "M15").upper()
+_ECON_FEATURES_TTL_S = float(os.getenv("NEXUS_ECON_FEATURES_TTL_S", "60"))
+_econ_features_cache: tuple[float, dict[str, Any]] | None = None
+
+
+async def _decision_features(symbol: str, timeframe: str) -> dict[str, Any]:
+    """Feature row for the decision gate, read from the live publisher."""
+    try:
+        import json as _json
+        raw = await redis.r.get(f"nexus:features:{symbol.upper()}:{timeframe.upper()}")
+        if raw:
+            payload = _json.loads(raw) if isinstance(raw, str) else raw
+            if isinstance(payload, dict):
+                return payload.get("features", {}) or {}
+    except Exception:
+        log.debug(
+            "risk.decision_features.unavailable",
+            symbol=symbol,
+            timeframe=timeframe,
+            exc_info=True,
+        )
+    return {}
+
+
+async def _economic_features() -> dict[str, Any]:
+    """Calendar blackout flags plus live caps context (briefly cached)."""
+    global _econ_features_cache
+    now_mono = _time_mod.monotonic()
+    if _econ_features_cache and now_mono - _econ_features_cache[0] < _ECON_FEATURES_TTL_S:
+        return dict(_econ_features_cache[1])
+    feats: dict[str, Any] = {}
+    try:
+        from services.nexus_economic import build_features, load_events
+
+        feats = build_features(load_events(), now=datetime.now(timezone.utc))
+    except Exception:
+        log.debug("risk.econ_features.unavailable", exc_info=True)
+    try:
+        feats["daily_loss_pct"] = await _get_nexus_daily_pnl_pct()
+        feats["open_positions"] = int(await _count_open_positions())
+    except Exception:
+        pass
+    _econ_features_cache = (now_mono, dict(feats))
+    return feats
+
+
+async def _decision_engine_veto(
+    *,
+    symbol: str,
+    conviction: float,
+    entry: float,
+    timeframe: str | None = None,
+) -> tuple[bool, str, dict[str, Any]]:
+    """Return ``(veto, reason, trace)`` using the live ``decide()`` policy.
+
+    Mirrors the signal-stream gate exactly: economic blackout, regime
+    (``trending_only`` by default), conviction threshold and portfolio caps.
+    Fail-open on an internal error (logged, not silently swallowed) — the same
+    contract the stream path has always had, so a gate crash cannot freeze
+    execution on its own.
+    """
+    try:
+        from services.nexus_decision import decide
+
+        tf = (timeframe or DECISION_TF).upper()
+        feats = await _decision_features(symbol, tf)
+        econ = await _economic_features()
+        decision = decide(
+            prob=max(0.0, min(1.0, float(conviction or 0.0))),
+            features=feats,
+            economic_features=econ,
+            symbol=symbol.upper(),
+            entry=float(entry or 0.0),
+            atr=float(feats.get("atr", 0) or 0.0),
+        )
+        trace = dict(decision.gate_trace or {})
+        trace["timeframe"] = tf
+        if decision.action != "BUY":
+            return True, f"DecisionEngine: {decision.reason}", trace
+        return False, "", trace
+    except Exception:
+        log.exception("risk.decision_engine_error_failopen")
+        return False, "", {}
+
+
 async def _add_nexus_daily_pnl(pnl_usd: float) -> None:
     """Accumulate a closed Nexus trade's PnL into today's bucket (day-aware)."""
     try:
@@ -148,13 +241,10 @@ ACCOUNT_SYNC_INTERVAL = int(os.getenv("NEXUS_ACCOUNT_SYNC_INTERVAL", "30"))
 
 # Hard session gate — every proposal is checked against the server clock, so
 # no caller-supplied state can sneak a trade through at 00:30 rollover again.
+# The allowed set now lives in shared.sessions (P0-1) so nexus-agents and
+# nexus-risk cannot disagree about which session may open a position.
 # Overridable: NEXUS_ALLOW_OFF_HOURS=true disables the gate entirely.
-ALLOW_OFF_HOURS = os.getenv("NEXUS_ALLOW_OFF_HOURS", "false").lower() == "true"
-ALLOWED_SESSIONS = {
-    s.strip().upper()
-    for s in os.getenv("NEXUS_ALLOWED_SESSIONS", "LONDON,NEW_YORK,OVERLAP").split(",")
-    if s.strip()
-}
+ALLOWED_SESSIONS = TRADEABLE_SESSIONS
 
 
 # ── Background account-state sync ───────────────────────────────────────────
@@ -338,63 +428,38 @@ async def _risk_stream_consumer() -> None:
             already_executed = bool(event_data.get("already_executed"))
 
             # ── P9 Decision Engine gate (independent of the debate) ──
-            # Re-checks: economic blackout, regime, conviction and portfolio
-            # caps against the REAL broker spec. Fail-open on internal error
-            # so a gate crash never freezes the pipeline (logged instead).
+            # Same helper the REST path uses, so both entry points cannot
+            # disagree about the same signal (see 2026-12-10 incident).
             if getattr(event, "verdict", "") in ("BUY", "SELL"):
-                try:
-                    from services.nexus_decision import decide
-                    from services.nexus_economic import build_features, load_events
-
-                    econ_feats: dict = {}
-                    try:
-                        econ_feats = build_features(load_events(), now=datetime.now(timezone.utc))
-                    except Exception:
-                        pass
-                    # daily loss / open positions context from the live state
-                    try:
-                        econ_feats["daily_loss_pct"] = await _get_nexus_daily_pnl_pct()
-                        econ_feats["open_positions"] = int(await _count_open_positions())
-                    except Exception:
-                        pass
-
-                    feats_now: dict = {}
-                    try:
-                        from shared.redis_client import RedisClient as _RC
-                        import json as _json
-                        op_tf = event_data.get("operational_tf", "M15")
-                        raw = await redis.r.get(f"nexus:features:{event.symbol}:{op_tf}")
-                        if raw:
-                            feats_now = (_json.loads(raw) or {}).get("features", {})
-                    except Exception:
-                        pass
-
-                    decision = decide(
-                        prob=max(0.0, min(1.0, float(getattr(event, "conviction", 0))) / 100.0),
-                        features=feats_now,
-                        economic_features=econ_feats,
+                _veto, _veto_reason, _veto_trace = await _decision_engine_veto(
+                    symbol=event.symbol,
+                    conviction=float(getattr(event, "conviction", 0) or 0) / 100.0,
+                    entry=float(event_data.get("entry", 0) or 0),
+                    timeframe=str(event_data.get("operational_tf", "") or "") or None,
+                )
+                if _veto:
+                    log.warning(
+                        "risk.decision_engine_veto",
                         symbol=event.symbol,
-                        entry=float(event_data.get("entry", 0) or 0),
-                        atr=float(feats_now.get("atr", 0) or 0),
+                        reason=_veto_reason,
+                        trace=_veto_trace,
                     )
-                    if decision.action != "BUY":
-                        log.warning("risk.decision_engine_veto", symbol=event.symbol, reason=decision.reason, trace=decision.gate_trace)
-                        reject_event = RiskDecisionEvent(
-                            source=SERVICE_NAME,
-                            correlation_id=event.correlation_id,
-                            proposal_id="",
-                            decision=RiskDecision.REJECT,
-                            original_size=0,
-                            approved_size=0,
-                            reason=f"DecisionEngine: {decision.reason}",
-                            data={},
-                        )
-                        await redis.publish_event(RedisStream.RISK_DECISION, reject_event)
-                        await msg.ack()
-                        continue
-                    log.info("risk.decision_engine_pass", symbol=event.symbol, trace=decision.gate_trace)
-                except Exception:
-                    log.exception("risk.decision_engine_error_failopen")
+                    reject_event = RiskDecisionEvent(
+                        source=SERVICE_NAME,
+                        correlation_id=event.correlation_id,
+                        proposal_id="",
+                        decision=RiskDecision.REJECT,
+                        original_size=0,
+                        approved_size=0,
+                        reason=_veto_reason,
+                        data={},
+                    )
+                    await redis.publish_event(RedisStream.RISK_DECISION, reject_event)
+                    await msg.ack()
+                    continue
+                log.info(
+                    "risk.decision_engine_pass", symbol=event.symbol, trace=_veto_trace
+                )
 
             proposal_data = {
                 "symbol": getattr(event, "symbol", ""),
@@ -898,7 +963,7 @@ async def _evaluate_proposal(
     # ── Hard session gate (server clock, not caller-supplied state) ─────
     if not ALLOW_OFF_HOURS:
         _session_now = detect_session_now()
-        if _session_now.value not in ALLOWED_SESSIONS:
+        if not is_session_tradeable(_session_now):
             return {
                 "decision": RiskDecision.REJECT,
                 "approved_size": 0.0,
@@ -913,6 +978,35 @@ async def _evaluate_proposal(
                 "sizing": {},
                 "tilt": anti_tilt.get_state_dict(),
             }
+
+    # ── Decision-engine gate — identical policy to the signal stream ────
+    # Without this, the agent graph could execute a trade that the stream
+    # gate (and the measured backtest) would have vetoed.
+    _de_veto, _de_reason, _de_trace = await _decision_engine_veto(
+        symbol=proposal.symbol,
+        conviction=float(proposal.conviction or 0.0),
+        entry=float(proposal.entry or 0.0),
+        timeframe=str(merged.get("operational_tf", "") or "") or None,
+    )
+    if _de_veto:
+        log.warning(
+            "risk.evaluate.decision_engine_veto",
+            symbol=proposal.symbol,
+            direction=str(proposal.direction),
+            reason=_de_reason,
+            trace=_de_trace,
+            precheck=precheck,
+        )
+        return {
+            "decision": RiskDecision.REJECT,
+            "approved_size": 0.0,
+            "violations": [{
+                "rule": "decision_engine",
+                "message": _de_reason,
+            }],
+            "sizing": {},
+            "tilt": anti_tilt.get_state_dict(),
+        }
 
     # ── Circuit-breaker: low win rate on last N trades → pause ──────────
     cb_violation = await _check_circuit_breaker()

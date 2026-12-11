@@ -30,7 +30,28 @@ logger = structlog.get_logger(__name__)
 
 # ── HMM integration (graceful if hmmlearn is missing or model untrained) ──
 _hmm_detector = None
-_HMM_CONFIDENCE_OVERRIDE = float(os.getenv("NEXUS_HMM_OVERRIDE_CONF", "0.7"))
+# P0-2: the guard lives in shared.regime_guard because nexus-ml publishes
+# `nexus:regime:current` with the same override rule. Two copies of the rule is
+# exactly how the agent and the dashboard ended up disagreeing.
+from shared.regime_guard import (  # noqa: E402
+    MAX_CONFIDENCE as _HMM_MAX_CONFIDENCE,
+    MIN_CONFIDENCE as _HMM_CONFIDENCE_OVERRIDE,
+    MIN_MARGIN as _HMM_MIN_MARGIN,
+    CONFIRM_UPDATES as _HMM_CONFIRM_UPDATES,
+)
+from shared.regime_guard import hmm_override_allowed, normalise_bb_bandwidth  # noqa: E402
+from shared.regime_guard import note_hmm_label as _note_hmm_label  # noqa: E402
+from shared.regime_guard import _LABEL_STATE as _HMM_LABEL_STATE  # noqa: E402
+
+
+def note_hmm_label(
+    symbol: str,
+    label: str,
+    *,
+    required: int = _HMM_CONFIRM_UPDATES,
+) -> tuple[bool, int]:
+    """Backwards-compatible wrapper around ``shared.regime_guard.note_hmm_label``."""
+    return _note_hmm_label(symbol, label, required=required)
 
 try:
     from services.nexus_ml.models.hmm_regime import HMMRegimeDetector
@@ -97,13 +118,25 @@ class RegimeAnalystAgent(BaseAgent):
         # ── HMM probabilistic regime detection ─────────────────────────────
         hmm_result = self._run_hmm(features)
         effective_regime = regime["regime"]
+        hmm_override: dict[str, Any] = {"applied": False, "reason": "no_hmm"}
 
         if hmm_result.get("hmm_regime") and hmm_result["hmm_regime"] != "UNKNOWN":
             hmm_mapped = self._map_hmm_to_rule_regime(hmm_result["hmm_regime"])
-            if (
-                hmm_mapped != effective_regime
-                and hmm_result["hmm_confidence"] > _HMM_CONFIDENCE_OVERRIDE
-            ):
+            allowed, why = hmm_override_allowed(
+                hmm_result["hmm_regime"],
+                hmm_result.get("hmm_confidence", 0.0),
+                hmm_result.get("hmm_state_probs") or {},
+            )
+            confirmed, seen = note_hmm_label(symbol, hmm_result["hmm_regime"])
+            hmm_override = {
+                "allowed": allowed,
+                "reason": why,
+                "confirmed": confirmed,
+                "updates_seen": seen,
+                "rule_regime": regime["regime"],
+                "applied": False,
+            }
+            if allowed and confirmed and hmm_mapped != effective_regime:
                 logger.info(
                     "hmm.override",
                     rule_regime=effective_regime,
@@ -111,6 +144,15 @@ class RegimeAnalystAgent(BaseAgent):
                     hmm_confidence=hmm_result["hmm_confidence"],
                 )
                 effective_regime = hmm_mapped
+                hmm_override["applied"] = True
+            elif not allowed:
+                logger.info(
+                    "hmm.override_blocked",
+                    rule_regime=effective_regime,
+                    hmm_regime=hmm_result["hmm_regime"],
+                    hmm_confidence=hmm_result["hmm_confidence"],
+                    reason=why,
+                )
 
         # HMM override must also refresh range/breakout metadata and the
         # approach; otherwise RANGING inherits stale TREND_FOLLOW + empty range_info.
@@ -140,6 +182,7 @@ class RegimeAnalystAgent(BaseAgent):
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "rule_based_regime": regime["regime"],
             **hmm_result,
+            "hmm_override": hmm_override,
         }
 
         state["regime_analysis"] = regime_analysis
@@ -207,6 +250,8 @@ class RegimeAnalystAgent(BaseAgent):
         bb_bw = float(
             features.get("bb_bandwidth", features.get("bb_width", 0))
         )
+        # P1-1: normalise to a ratio so squeeze/wide thresholds are comparable.
+        bb_bw = normalise_bb_bandwidth(features, bb_bw)
         atr_norm = float(features.get("atr_normalized", 0))
         rsi = float(features.get("rsi", 50))
         trend_score = float(features.get("trend_score", 0))
@@ -370,6 +415,8 @@ class RegimeAnalystAgent(BaseAgent):
         bb_bw = float(
             features.get("bb_bandwidth", features.get("bb_width", 0))
         )
+        # P1-1: normalise to a ratio so squeeze/wide thresholds are comparable.
+        bb_bw = normalise_bb_bandwidth(features, bb_bw)
         atr_norm = float(features.get("atr_normalized", 0))
         close = float(features.get("close", 0))
         bb_upper = float(features.get("bb_upper", 0))

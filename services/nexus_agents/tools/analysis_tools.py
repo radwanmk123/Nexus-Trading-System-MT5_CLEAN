@@ -14,8 +14,9 @@ import structlog
 logger = structlog.get_logger(__name__)
 
 from shared.service_urls import data_service_url as _dsvc
+from shared.service_urls import service_url as _svc
 DATA_SERVICE_URL = _dsvc()
-FEATURES_SERVICE_URL = os.getenv("NEXUS_FEATURES_URL", "http://localhost:8002")
+FEATURES_SERVICE_URL = _svc("NEXUS_FEATURES_URL", "nexus-features")
 
 
 async def calculate_sr(ohlcv_data: list[dict[str, Any]]) -> dict[str, list[float]]:

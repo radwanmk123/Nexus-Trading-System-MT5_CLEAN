@@ -24,6 +24,7 @@ from shared.constants import (
     HEARTBEAT_INTERVAL_SEC,
     REDIS_KEY_PREFIX,
     RedisStream,
+    SERVICE_PORTS,
     STREAM_MAX_LEN,
 )
 from shared.events import NewsAlertEvent
@@ -122,7 +123,7 @@ class SentimentResponse(BaseModel):
 async def lifespan(app: FastAPI):
     global _redis, _fetcher, _calendar, _sentiment  # noqa: PLW0603
 
-    log.info("nexus_news_starting", port=8005)
+    log.info("nexus_news_starting", port=SERVICE_PORTS.get("nexus-news", 9005))
 
     _redis = aioredis.from_url(REDIS_URL, decode_responses=True)
     _fetcher = NewsFetcher(
@@ -594,6 +595,6 @@ if __name__ == "__main__":
     uvicorn.run(
         "services.nexus_news.main:app",
         host="0.0.0.0",
-        port=8005,
+        port=SERVICE_PORTS.get("nexus-news", 9005),
         reload=True,
     )

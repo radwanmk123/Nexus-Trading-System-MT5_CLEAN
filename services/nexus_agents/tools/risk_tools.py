@@ -17,8 +17,9 @@ import structlog
 
 logger = structlog.get_logger(__name__)
 
-RISK_SERVICE_URL = os.getenv("NEXUS_RISK_URL", "http://localhost:8006")
-EXECUTOR_SERVICE_URL = os.getenv("NEXUS_EXECUTOR_URL", "http://localhost:8007")
+from shared.service_urls import service_url as _svc
+RISK_SERVICE_URL = _svc("NEXUS_RISK_URL", "nexus-risk")
+EXECUTOR_SERVICE_URL = _svc("NEXUS_EXECUTOR_URL", "nexus-executor")
 ACCOUNT_BALANCE = float(os.getenv("NEXUS_ACCOUNT_BALANCE", "200"))
 _REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379")
 _REDIS_COUNT_KEY = "nexus:risk:daily_trade_count"

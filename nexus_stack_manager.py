@@ -3,7 +3,8 @@
 
 This helper is started by START-NEXUS.ps1 and stopped by STOP-NEXUS.ps1.
 It manages only nexus-ml, nexus-api, nexus-risk, and the production dashboard.
-Trading mode is forced to PAPER. It does not delete containers, volumes, models,
+Trading mode follows .env (paper unless explicitly =live; see
+_env_trading_mode). It does not delete containers, volumes, models,
 DuckDB files, or project data.
 """
 from __future__ import annotations
@@ -49,13 +50,35 @@ def log(message: str) -> None:
         handle.write(line + "\n")
 
 
+def _env_trading_mode() -> str:
+    """Trading mode from .env (last assignment wins), fail-closed to paper.
+
+    The managed launcher historically forced paper. It now honours an
+    explicit ``NEXUS_TRADING_MODE=live`` line (START-NEXUS.ps1 accepts
+    paper|live); anything missing/unknown stays paper. The executor's
+    demo-only interlock remains the hard real-money guard.
+    """
+    mode = "paper"
+    try:
+        for raw in (ROOT / ".env").read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw.strip()
+            if line.startswith("NEXUS_TRADING_MODE="):
+                value = line.split("=", 1)[1].strip().strip('"').strip("'")
+                value = value.split("#", 1)[0].strip()
+                if value in ("paper", "live"):
+                    mode = value
+    except Exception:
+        return "paper"
+    return mode
+
+
 def write_state(status: str, **extra: Any) -> None:
     RUNTIME.mkdir(parents=True, exist_ok=True)
     payload = {
         "status": status,
         "manager_pid": os.getpid(),
         "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "trading_mode": "paper",
+        "trading_mode": _env_trading_mode(),
         **extra,
     }
     tmp = STATE_FILE.with_suffix(f".tmp.{os.getpid()}")
@@ -145,11 +168,13 @@ def _stop(signum, frame):
 
 if hasattr(signal, "SIGBREAK"):
     signal.signal(signal.SIGBREAK, _stop)
-sys.argv = ["run.py", "--services", "nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api", "--no-frontend", "--paper", "--skip-preflight"]
+sys.argv = ["run.py", "--services", "nexus-data,nexus-features,nexus-news,nexus-risk,nexus-ml,nexus-agents,nexus-executor,nexus-monitor,nexus-api", "--no-frontend"] + "__MODE_ARGS__".split() + ["--skip-preflight"]
 runpy.run_path("run.py", run_name="__main__")
 '''
     env = os.environ.copy()
-    env["NEXUS_TRADING_MODE"] = "paper"
+    env_mode = _env_trading_mode()
+    wrapper = wrapper.replace("__MODE_ARGS__", "--live --confirm-live" if env_mode == "live" else "--paper")
+    env["NEXUS_TRADING_MODE"] = env_mode
     env.setdefault("REDIS_URL", "redis://127.0.0.1:6379")
     env["PYTHONUTF8"] = "1"
     env["PYTHONIOENCODING"] = "utf-8"

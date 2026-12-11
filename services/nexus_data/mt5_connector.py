@@ -16,6 +16,7 @@ import asyncio
 import concurrent.futures
 import json
 import os
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -101,6 +102,31 @@ def _redact(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _kill_worker_tree(proc) -> None:
+    """Kill the MT5 worker **and** any terminal grandchildren it spawned.
+
+    ``proc.kill()`` followed by ``await proc.wait()`` can block forever on
+    Windows when a grandchild inherited the pipes. That is exactly the shape of
+    the 2026-12-10 outage: ``nexus-data`` stayed ``healthy`` with ticks flowing,
+    while ``_ohlcv_publisher`` produced no event and no exception for 40+ min —
+    the loop was parked inside the timeout handler, not inside the fetch.
+    """
+    pid = getattr(proc, "pid", None)
+    if os.name == "nt" and pid:
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                timeout=15,
+            )
+        except Exception:  # pragma: no cover - best effort
+            pass
+    try:
+        proc.kill()
+    except Exception:  # pragma: no cover - already dead
+        pass
+
+
 async def _mt5_worker(payload: dict[str, Any], timeout_sec: float = 20.0) -> dict[str, Any]:
     """Run an MT5 call in a short-lived subprocess.
 
@@ -142,8 +168,12 @@ async def _mt5_worker(payload: dict[str, Any], timeout_sec: float = 20.0) -> dic
             timeout=timeout_sec,
         )
     except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
+        _kill_worker_tree(proc)
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=5)
+        except (asyncio.TimeoutError, ProcessLookupError):
+            # Never park the caller here: this is the path that froze the feed.
+            await log.awarning("mt5.worker_kill_slow", pid=proc.pid)
         raise TimeoutError("MT5 worker timed out")
 
     if proc.returncode != 0:

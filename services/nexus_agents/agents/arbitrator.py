@@ -28,6 +28,37 @@ logger = structlog.get_logger(__name__)
 _ACTIONABLE_CONVICTION = int(os.getenv("NEXUS_MIN_VERDICT_CONVICTION", "70"))
 _CONFLICT_LOCK_CONVICTION = int(os.getenv("NEXUS_CONFLICT_LOCK_CONVICTION", "92"))
 _CONFLICT_MIN_GAP = int(os.getenv("NEXUS_CONFLICT_MIN_GAP", "12"))
+# P0-3: the institutional (entropy/Hurst) adjustment is now a capped conviction
+# penalty instead of an unreachable threshold. +15 (NOISY Hurst) +25 (perm
+# entropy) used to push the bar to min(100, 70+40)=100 while conviction is
+# clamped at 100 too, so only a perfect score could ever trade.
+_MAX_INST_ADJUSTMENT = max(0, int(os.getenv("NEXUS_MAX_INST_CONV_ADJUSTMENT", "15")))
+_MAX_EFFECTIVE_THRESHOLD = int(os.getenv("NEXUS_MAX_EFFECTIVE_THRESHOLD", "95"))
+
+
+def apply_institutional_adjustment(
+    conviction: int,
+    adjustment: int,
+    *,
+    base_threshold: int = _ACTIONABLE_CONVICTION,
+    max_adjustment: int = _MAX_INST_ADJUSTMENT,
+) -> dict[str, int]:
+    """Convert the entropy/Hurst adjustment into a conviction penalty.
+
+    A positive adjustment means hostile conditions (noisy Hurst, high permutation
+    entropy) and now *reduces* conviction by at most ``max_adjustment`` points.
+    The threshold stays at the base value (hard-capped at
+    ``_MAX_EFFECTIVE_THRESHOLD``) so it is always reachable on a 0-100 scale.
+    A negative (favourable) adjustment is ignored — never inflate a signal.
+    """
+    adj = int(adjustment or 0)
+    adj = max(-max_adjustment, min(max_adjustment, adj))
+    penalty = max(0, adj)
+    return {
+        "conviction": max(0, int(conviction) - penalty),
+        "threshold": min(_MAX_EFFECTIVE_THRESHOLD, max(0, int(base_threshold))),
+        "applied": penalty,
+    }
 
 
 class ArbitratorAgent(BaseAgent):
@@ -114,10 +145,13 @@ class ArbitratorAgent(BaseAgent):
                         lhb = inst_data["lyapunov"]["horizon_bars"]
                         inst_block += f"Lyapunov horizon: {lhb} bars ({lhb * 5} min M5) — max valid projection\n"
                     if _inst_conv_adjustment != 0:
+                        _pen = min(
+                            _MAX_INST_ADJUSTMENT, max(0, int(_inst_conv_adjustment))
+                        )
                         inst_block += (
-                            f"→ Ajuste automático de conviction threshold: "
-                            f"{'+' if _inst_conv_adjustment > 0 else ''}{_inst_conv_adjustment}pts\n"
-                            f"  Umbral efectivo: {_ACTIONABLE_CONVICTION + _inst_conv_adjustment}\n"
+                            f"→ Ajuste institucional: -{_pen}pts de conviction\n"
+                            f"  (condiciones ruidosas; el umbral base sigue en "
+                            f"{_ACTIONABLE_CONVICTION})\n"
                         )
         except Exception:
             pass
@@ -204,8 +238,9 @@ class ArbitratorAgent(BaseAgent):
             f"{inst_block}\n"
             f"RULES:\n"
             f"1. If both bull and bear conviction >= 65, verdict MUST be NO_TRADE (conflicting signals).\n"
-            f"2. BUY or SELL if your conviction >= {_ACTIONABLE_CONVICTION + _inst_conv_adjustment} "
-            f"(threshold adjusted by institutional metrics: base={_ACTIONABLE_CONVICTION}, adjustment={_inst_conv_adjustment:+d}).\n"
+            f"2. BUY or SELL if your conviction >= {_ACTIONABLE_CONVICTION} "
+            f"(base threshold; institutional metrics apply a capped penalty of "
+            f"up to {_MAX_INST_ADJUSTMENT} pts instead of raising the bar).\n"
             f"3. WATCH if there's a potential setup but not ready yet.\n"
             f"4. A strong ML signal aligned with technicals warrants a trade.\n"
             f"5. COUNTER-TREND TRADES (trading against HTF bias with alignment >= 3) "
@@ -360,19 +395,39 @@ class ArbitratorAgent(BaseAgent):
             except Exception:
                 pass
 
-        # ── Institutional threshold enforcement ─────────────────────────
-        # If entropy/Hurst raised the threshold, a trade must meet the higher bar
+        # ── Session gate (P0-1) ─────────────────────────────────────────────
+        # nexus-risk refuses every order outside the allowed sessions, so the
+        # arbitrator must not keep advertising BUY while the executor can only
+        # fail. Downgrade here, with the reason visible in the dashboard.
         _shadow_side: str | None = None
-        # Conviction is defined on a 0-100 scale; an unachable >100 threshold
-        # silently downgraded every signal to WATCH. Cap it at the scale max.
-        _effective_threshold = min(100, _ACTIONABLE_CONVICTION + _inst_conv_adjustment)
+        if verdict in ("BUY", "SELL") and not state.get("session_tradeable", True):
+            _shadow_side = verdict
+            verdict = "WATCH"
+            reasoning = (
+                f"Session {state.get('session', 'UNKNOWN')} is not tradeable "
+                f"(nexus-risk allows only LONDON/NEW_YORK/OVERLAP). "
+                f"Downgraded to WATCH. {reasoning[:250]}"
+            )
+
+        # ── Institutional adjustment (entropy / Hurst) ───────────────────
+        # Hostile conditions now penalise conviction (capped) instead of raising
+        # the threshold to an unreachable value.
+        _inst = apply_institutional_adjustment(conviction, _inst_conv_adjustment)
+        if verdict in ("BUY", "SELL") and _inst["applied"] > 0:
+            conviction = _inst["conviction"]
+            reasoning = (
+                f"[Institutional -{_inst['applied']} pts: noisy Hurst / high "
+                f"permutation entropy]. {reasoning}"
+            )
+        _effective_threshold = _inst["threshold"]
         if verdict in ("BUY", "SELL") and conviction < _effective_threshold:
             original_verdict = verdict
             _shadow_side = original_verdict
             verdict = "WATCH"
             reasoning = (
                 f"Conviction {conviction} below effective threshold {_effective_threshold} "
-                f"(base={_ACTIONABLE_CONVICTION} + institutional adj={_inst_conv_adjustment:+d}) "
+                f"(base={_ACTIONABLE_CONVICTION}, institutional penalty="
+                f"-{_inst['applied']}) "
                 f"for {original_verdict}. Downgraded to WATCH. {reasoning[:250]}"
             )
         elif verdict in ("BUY", "SELL") and conviction < _ACTIONABLE_CONVICTION:

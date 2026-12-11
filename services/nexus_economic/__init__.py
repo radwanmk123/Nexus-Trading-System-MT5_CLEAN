@@ -18,6 +18,7 @@ Leakage rules (master prompt §5, mandatory):
 from __future__ import annotations
 
 import csv
+import io
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -106,7 +107,12 @@ def load_events(csv_path: Path | str | None = None) -> list[EconomicEvent]:
     if not path.exists():
         return []
     events: list[EconomicEvent] = []
-    with path.open("r", encoding="utf-8", errors="replace", newline="") as fh:
+    # A crashed MT5 export leaves a NUL-filled tail; `csv` chokes on it with
+    # "field larger than field limit" and the whole calendar gate died. The
+    # helper drops only the incomplete record (see shared/csv_safe.py).
+    from shared.csv_safe import read_csv_text
+    text = read_csv_text(path)
+    with io.StringIO(text, newline="") as fh:
         reader = csv.DictReader(fh)
         for row in reader:
             if not row.get("event_id"):

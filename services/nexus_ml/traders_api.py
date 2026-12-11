@@ -42,6 +42,7 @@ from .traders.trading_mode import (
 from .traders.auto_retrain import AutoRetrainScheduler
 from .traders.trade_memory import get_trade_memory, start_trade_memory, stop_trade_memory
 from .traders.rl_lifecycle import RLLifecycleAgent, PositionState, ACTION_COLORS
+from shared.regime_guard import combine_regime, note_hmm_label
 
 try:
     from shared import runtime_settings
@@ -2804,20 +2805,32 @@ async def _publish_regime(symbol: str, features: dict[str, Any]) -> dict[str, An
         except Exception:
             pass
 
-    # Combined regime: HMM wins when confidence > 0.65, else rule-based.
-    if hmm_confidence >= 0.65 and hmm_regime not in ("UNKNOWN", ""):
-        # Map HMM 4-state names to our 4 regime labels
-        regime_map = {
-            "TRENDING_UP": "TRENDING_BULL",
-            "TRENDING_DOWN": "TRENDING_BEAR",
-            "RANGING": "RANGING",
-            "HIGH_VOLATILITY": "HIGH_VOL",
-        }
-        final_regime = regime_map.get(hmm_regime, rule_regime)
-        source = "hmm"
-    else:
-        final_regime = rule_regime
-        source = "rule_based"
+    # Combined regime: the HMM may only win when its posterior is informative
+    # (P0-2). The deployed model returns a one-hot `RANGING=1.0`, so the old
+    # bare `confidence >= 0.65` test replaced a correct TRENDING rule regime on
+    # every cycle — and this function is what writes `nexus:regime:current`
+    # for the dashboard, the executor and the quality gate.
+    regime_map = {
+        "TRENDING_UP": "TRENDING_BULL",
+        "TRENDING_DOWN": "TRENDING_BEAR",
+        "RANGING": "RANGING",
+        "HIGH_VOLATILITY": "HIGH_VOL",
+    }
+    mapped = regime_map.get(str(hmm_regime).upper(), rule_regime)
+    confirmed = False
+    if hmm_regime not in ("UNKNOWN", ""):
+        confirmed, _seen = note_hmm_label(symbol, hmm_regime)
+    combined = combine_regime(
+        rule_regime,
+        hmm_regime,
+        hmm_confidence,
+        hmm_state_probs,
+        mapped=mapped,
+        confirmed=confirmed,
+    )
+    final_regime = combined["regime"]
+    source = combined["source"]
+    hmm_override = combined["hmm_override"]
 
     # Transition detection: compare to previous regime.
     try:
@@ -2840,6 +2853,7 @@ async def _publish_regime(symbol: str, features: dict[str, Any]) -> dict[str, An
         "hmm_confidence": round(hmm_confidence, 4),
         "hmm_state_probs": hmm_state_probs,
         "source": source,
+        "hmm_override": hmm_override,
         "is_transition": is_transition,
         "previous_regime": prev_regime,
         "volatility_regime": _detect_volatility_regime(features),
@@ -2999,7 +3013,15 @@ async def _compute_signal_quality(
                                       "detail": f"{hour_key} WR={this_hour_wr:.0%}"}
 
     # ── Filter 7: HMM confidence (10 pts) ─────────────────────────────────
+    # P0-2: a saturated posterior is not evidence. The deployed model returns
+    # RANGING=1.0 on every input, so this filter used to award the full 10 pts
+    # unconditionally — pure padding on the 0-100 gate.
     hmm_conf = float(regime_info.get("hmm_confidence", 0))
+    _hmm_ovr = regime_info.get("hmm_override") or {}
+    if str(_hmm_ovr.get("reason", "")).startswith("saturated_posterior"):
+        hmm_conf = 0.0
+        breakdown["hmm_confidence"] = {"ok": False, "pts": 0,
+                                        "detail": "HMM posterior saturated — not evidence"}
     if hmm_conf >= 0.65:
         score += 10
         breakdown["hmm_confidence"] = {"ok": True, "pts": 10,

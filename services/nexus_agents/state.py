@@ -14,6 +14,9 @@ class AgentState(TypedDict):
     symbol: str
     timeframe: str
     session: str
+    # P0-1: written by SessionGovernorAgent, read by Arbitrator/A9. It must be
+    # declared here or LangGraph drops it between nodes (schema = this TypedDict).
+    session_tradeable: bool
     ml_signal: dict
     features: dict
     htf_context: dict
@@ -46,6 +49,7 @@ class AgentStateModel(BaseModel):
     symbol: str = "XAUUSD"
     timeframe: str = "M5"
     session: str = "OFF_HOURS"
+    session_tradeable: bool = False
     ml_signal: dict[str, Any] = Field(default_factory=dict)
     features: dict[str, Any] = Field(default_factory=dict)
     htf_context: dict[str, Any] = Field(default_factory=dict)

@@ -321,7 +321,9 @@ class MarketAnalystAgent(BaseAgent):
         import httpx
         import os
 
-        features_url = os.getenv("NEXUS_FEATURES_URL", "http://localhost:8002")
+        from shared.service_urls import service_url
+
+        features_url = service_url("NEXUS_FEATURES_URL", "nexus-features")
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 resp = await client.post(

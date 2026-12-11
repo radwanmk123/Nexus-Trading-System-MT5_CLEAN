@@ -53,6 +53,35 @@ class TradeExecutorAgent(BaseAgent):
         tf = str(state.get("timeframe", "M5")).lower()
         return build_nexus_comment(strategy, tag=f"{tf}{verdict[:1].lower()}")
 
+    async def _note_rejection(
+        self,
+        symbol: str,
+        side: str,
+        status: str,
+        reason: str,
+        *,
+        state: AgentState | None = None,
+    ) -> None:
+        """Persist the last rejection so it survives the log-less executor (P0-4)."""
+        if not self.redis:
+            return
+        try:
+            await self.redis.cache_set(
+                "nexus:executor:last_rejection",
+                {
+                    "symbol": symbol,
+                    "side": side,
+                    "status": status,
+                    "error": str(reason)[:400],
+                    "source": "A9",
+                    "cycle_id": (state or {}).get("cycle_id", ""),
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                },
+                ttl_sec=3600,
+            )
+        except Exception:
+            logger.debug("trade_executor.rejection_persist_failed", exc_info=True)
+
     async def invoke(self, state: AgentState) -> AgentState:
         symbol = state["symbol"]
         verdict = state.get("verdict", "NO_TRADE")
@@ -68,6 +97,26 @@ class TradeExecutorAgent(BaseAgent):
                 "content": f"No order: verdict={verdict}, risk={risk_decision}",
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             })
+            return state
+
+        # P0-1: never send an order the risk service is guaranteed to reject.
+        if not state.get("session_tradeable", True):
+            state["order"] = None
+            reason = (
+                f"SESSION_BLOCKED: {state.get('session', 'UNKNOWN')} is outside the "
+                f"allowed sessions (nexus-risk: LONDON/NEW_YORK/OVERLAP)"
+            )
+            state["errors"].append(f"A9: {reason}")
+            state["messages"].append({
+                "agent_id": self.agent_id,
+                "agent_name": self.name,
+                "type": "execution",
+                "content": f"No order: {reason}",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+            await self._note_rejection(
+                symbol, verdict, "SESSION_BLOCKED", reason, state=state
+            )
             return state
 
         timeframe = state.get("timeframe", "M5")
@@ -179,27 +228,45 @@ class TradeExecutorAgent(BaseAgent):
             if order["status"] == "sent":
                 await record_trade()
             elif order["status"] == "failed":
+                # P0-4: keep the executor/broker reason — "Order failed" alone
+                # is not actionable in the dashboard or the logs.
+                reason = str(
+                    result.get("error") or broker_status or "no reason returned"
+                )
+                order["reject_reason"] = reason
+                order["reject_status"] = broker_status or "UNKNOWN"
                 state["errors"].append(
-                    f"A9: broker rejected order: {result.get('error') or result}"
+                    f"A9: broker rejected order ({order['reject_status']}): {reason}"
+                )
+                await self._note_rejection(
+                    symbol, verdict, order["reject_status"], reason, state=state
                 )
         except Exception as exc:
             order["broker_response"] = {"error": str(exc)}
             order["status"] = "failed"
+            order["reject_reason"] = str(exc)
+            order["reject_status"] = "EXCEPTION"
             state["errors"].append(f"A9: send_order failed: {exc}")
+            await self._note_rejection(
+                symbol, verdict, "EXCEPTION", str(exc), state=state
+            )
 
         state["order"] = order
+        _detail = ""
+        if order["status"] != "sent" and order.get("reject_reason"):
+            _detail = f" — {order['reject_status']}: {order['reject_reason'][:200]}"
         state["messages"].append({
             "agent_id": self.agent_id,
             "agent_name": self.name,
             "type": "execution",
-            "content": f"Order {order['status']}: {verdict} {position_size} {symbol} @ {entry}",
+            "content": f"Order {order['status']}: {verdict} {position_size} {symbol} @ {entry}{_detail}",
             "order": order,
             "llm_review": llm_review[:300],
             "timestamp": datetime.now(timezone.utc).isoformat(),
         })
 
         await self._publish_message(
-            f"Order {order['status']}: {verdict} {position_size} lots @ {entry}",
+            f"Order {order['status']}: {verdict} {position_size} lots @ {entry}{_detail}",
             metadata=order,
             state=state,
         )

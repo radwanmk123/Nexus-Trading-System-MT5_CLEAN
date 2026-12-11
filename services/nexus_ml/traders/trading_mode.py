@@ -56,9 +56,16 @@ class Session(str, Enum):
 from shared.sessions import detect_session as _detect_session  # noqa: E402
 
 
-def detect_session(utc_hour: int) -> Session:
-    """Detect session via shared.sessions (single source of truth)."""
-    return Session(_detect_session(utc_hour).value)
+def detect_session(utc_hour: int, utc_weekday: int | None = None) -> Session:
+    """Detect session via shared.sessions (single source of truth).
+
+    ``utc_weekday`` is optional because every caller in this module passes only
+    the hour. That is deliberate: this classifier picks *risk multipliers* for
+    ML sizing, it is not the trade gate. The gate is
+    ``shared.sessions.is_session_tradeable`` used by nexus-risk / nexus-agents,
+    which always passes the weekday and therefore closes the weekend.
+    """
+    return Session(_detect_session(utc_hour, utc_weekday).value)
 
 
 # ── Session Multipliers ─────────────────────────────────────────────────────

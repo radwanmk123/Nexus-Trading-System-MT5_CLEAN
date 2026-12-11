@@ -15,6 +15,8 @@ from pathlib import Path
 
 import duckdb
 
+from shared.csv_safe import read_csv_text, truncate_bytes_at_nul
+
 _LONG_MIN = -9223372036854775808
 _IMPORTANCE_MAP = {"HIGH": "high", "MODERATE": "medium", "LOW": "low"}
 
@@ -50,23 +52,35 @@ def _mt5_common_path() -> Path:
             "MetaQuotes" / "Terminal" / "Common" / "Files" / "nexus_economic_events.csv")
 
 
-def csv_path() -> Path:
+def csv_path(project: Path | None = None) -> Path:
     """أحدث مصدر: MT5 Common (إن وُجد وأحدث) وإلا نسخة المشروع.
 
     ونسخة المشروع تُحدَّث من الأحدث دائماً (تدقيق/إعادة بناء قابلة للإعادة).
+
+    ``project`` اختياري للاختبار فقط. عند النسخ من MT5 Common يُقصّ الذيل
+    المملوء بالأصفار أولاً (writer مات أثناء الكتابة): النسخ الأعمى للبايتات كان
+    يعيد إنتاج التقويم المعطوب في كل تشغيل بعد إصلاح الملف يدوياً.
     """
     custom = os.getenv("NEXUS_ECONOMIC_CSV")
     if custom:
         return Path(custom)
-    project = Path(__file__).resolve().parents[2] / "data" / "economic" / "nexus_economic_events.csv"
+    project = project or (
+        Path(__file__).resolve().parents[2] / "data" / "economic" / "nexus_economic_events.csv"
+    )
     try:
         common = _mt5_common_path()
         if common.exists():
             if not project.exists() or common.stat().st_mtime > project.stat().st_mtime:
                 project.parent.mkdir(parents=True, exist_ok=True)
                 try:
-                    data = common.read_bytes()
-                    project.write_bytes(data)
+                    raw = common.read_bytes()
+                    clean = truncate_bytes_at_nul(raw)
+                    if not clean:
+                        # ملف Common فارغ/تالف كلياً — لا تُفرّغ النسخة السليمة.
+                        return project if project.exists() else common
+                    project.write_bytes(clean)
+                    if len(clean) != len(raw):
+                        return project  # اقرأ النسخة المنقّاة لا الملف التالف
                 except OSError:
                     pass
                 return common
@@ -120,21 +134,18 @@ def ensure_schema(conn) -> None:
 
 
 def load_csv_rows(path: Path) -> list[tuple]:
-    """قراءة CSV → tuples جاهزة للإدراج (event_id أولاً)."""
+    """قراءة CSV → tuples جاهزة للإدراج (event_id أولاً).
+
+    القراءة عبر ``shared.csv_safe``: يرفع حد الحقل، يتجاوز ترميز Windows، ويقصّ
+    أي ذيل أصفار خلّفه EA مات أثناء الكتابة. قبل ذلك كان ``csv.DictReader`` هنا
+    يرمي ``field larger than field limit`` فيفشل ``sync_from_csv`` بصمت،
+    ويبقى جدول ``economic_events`` في DuckDB قديماً (وهو مصدر ميزات التقويم في
+    ``build_training_dataset.py``).
+    """
     if not path.exists():
         return []
     out: list[tuple] = []
-    # EA يكتب أسماء الأحداث بترميز Windows للرموز الخاصة — نحمل بتسامح
-    raw = path.read_bytes()
-    text = None
-    for enc in ("utf-8-sig", "cp1252", "latin-1"):
-        try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if text is None:
-        text = raw.decode("utf-8", errors="replace")
+    text = read_csv_text(path)
     import io as _io
     with _io.StringIO(text, newline="") as f:
         for row in csv.DictReader(f):

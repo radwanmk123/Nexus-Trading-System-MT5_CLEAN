@@ -155,8 +155,20 @@ class RedisClient:
         *,
         count: int = 10,
         block_ms: int = 2000,
+        reclaim_min_idle_ms: int = 0,
+        reclaim_interval_sec: float = 30.0,
     ) -> AsyncIterator[Event]:
-        """Yield parsed Events from a consumer-group read loop (legacy auto-ack)."""
+        """Yield parsed Events from a consumer-group read loop (legacy auto-ack).
+
+        ``reclaim_min_idle_ms`` يُفعّل ``XAUTOCLAIM`` لرسائل قرأها مستهلك مات
+        قبل أن يُقرّها. الافتراضي ``0`` = معطّل (السلوك القديم حرفياً)؛ الخدمات
+        التي تختار تفعيله يجب أن تكون إعادة معالجة الرسالة عندها آمنة.
+
+        2026-12-10: ``nexus-agents`` كان يستخدم الاسم العشوائي
+        ``agent-worker-<6 hex>`` في كل إعادة تشغيل ولا يستعيد أبداً، فتراكم
+        **124 مستهلكاً و120 رسالة معلقة** في ``nexus-agents-cg`` — أي أن
+        إشارات وصلت أثناء إعادة التشغيل ضاعت بصمت.
+        """
         async for msg in self.consume_stream(
             stream,
             group,
@@ -165,6 +177,8 @@ class RedisClient:
             block_ms=block_ms,
             auto_ack=True,
             ack_on_parse_error=True,
+            reclaim_min_idle_ms=reclaim_min_idle_ms,
+            reclaim_interval_sec=reclaim_interval_sec,
         ):
             yield msg.event
 

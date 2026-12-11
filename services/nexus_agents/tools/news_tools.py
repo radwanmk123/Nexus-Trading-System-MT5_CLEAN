@@ -3,16 +3,31 @@ News and sentiment tools used by the News Sentinel (A2) and other agents.
 """
 from __future__ import annotations
 
+import asyncio
 import os
+from functools import lru_cache
 from typing import Any
 
-import httpx
 from shared.http_client import new_client
+from shared.service_urls import service_url
 import structlog
 
 logger = structlog.get_logger(__name__)
 
-NEWS_SERVICE_URL = os.getenv("NEXUS_NEWS_URL", "http://localhost:8005")
+# Was http://localhost:8005 (no service listens there) → every news/sentiment
+# call failed silently and the FinBERT fallback below ran instead.
+NEWS_SERVICE_URL = service_url("NEXUS_NEWS_URL", "nexus-news")
+
+# FinBERT on CPU: the news service needs >180 s for its first load (measured
+# 2026-12-10) and ~0.2 s once warm. A cold call must therefore never hold an
+# agent cycle, so the service call is short and the local fallback is optional.
+FINBERT_TIMEOUT_SEC = float(os.getenv("NEXUS_FINBERT_TIMEOUT_SEC", "30"))
+FINBERT_SERVICE_TIMEOUT_SEC = float(os.getenv("NEXUS_FINBERT_SERVICE_TIMEOUT_SEC", "15"))
+# Local transformers fallback is OFF by default: it costs minutes of CPU for a
+# neutral result, and FinBERT reads macro gold news by company-sentiment logic
+# (measured: "gold rallies sharply as CPI is much weaker" → -0.90). Enable only
+# deliberately with NEXUS_AGENT_FINBERT=1.
+FINBERT_FALLBACK_ENABLED = os.getenv("NEXUS_AGENT_FINBERT", "0").strip().lower() in {"1", "true", "yes", "on"}
 
 
 async def fetch_news(query: str) -> list[dict[str, Any]]:
@@ -70,43 +85,73 @@ async def get_sentiment(symbol: str) -> dict[str, Any]:
     return {"symbol": symbol, "score": 0.0, "label": "neutral", "sources": 0}
 
 
+@lru_cache(maxsize=1)
+def _load_finbert():
+    """Build the FinBERT pipeline once per process (blocking, thread-only)."""
+    from transformers import pipeline
+
+    return pipeline(
+        "sentiment-analysis",
+        model="ProsusAI/finbert",
+        tokenizer="ProsusAI/finbert",
+        device=-1,
+    )
+
+
+def _finbert_infer(text: str) -> dict[str, Any] | None:
+    """Synchronous FinBERT scoring — always called from a worker thread."""
+    results = _load_finbert()(text[:512])
+    if not results:
+        return None
+    r = results[0]
+    label = r.get("label", "neutral").lower()
+    score_val = r.get("score", 0.0)
+    if label == "negative":
+        score_val = -score_val
+    elif label == "neutral":
+        score_val = 0.0
+    return {"text": text[:100], "label": label, "score": score_val}
+
+
 async def finbert_score(text: str) -> dict[str, Any]:
     """
     Run FinBERT sentiment analysis on a text snippet.
 
-    Attempts to call the news service FinBERT endpoint; falls back to
-    a local transformers pipeline if available.
+    Calls the news service (``POST /api/news/analyze``, which owns FinBERT);
+    falls back to a local transformers pipeline if that is unavailable.
+
+    Two fixes on 2026-12-10: the endpoint used to be ``/api/finbert`` (never
+    existed → 404 every call), and the local pipeline was built inline inside
+    this coroutine, blocking the whole uvicorn event loop (~83 s ``/health``).
+    The pipeline is now cached and executed in a worker thread.
     """
     try:
-        async with new_client(timeout=10.0) as client:
+        async with new_client(timeout=FINBERT_SERVICE_TIMEOUT_SEC) as client:
             resp = await client.post(
-                f"{NEWS_SERVICE_URL}/api/finbert",
+                f"{NEWS_SERVICE_URL}/api/news/analyze",
                 json={"text": text},
             )
             if resp.status_code == 200:
-                return resp.json()
-    except Exception:
-        pass
+                data = resp.json()
+                label = "neutral"
+                score = float(data.get("finbert_score") or 0.0)
+                if score > 0.05:
+                    label = "positive"
+                elif score < -0.05:
+                    label = "negative"
+                return {"text": text[:100], "label": label, "score": score, "source": "nexus-news"}
+    except Exception as exc:
+        await logger.awarning("tools.finbert_service_failed", error=str(exc))
+
+    if not FINBERT_FALLBACK_ENABLED:
+        return {"text": text[:100], "label": "neutral", "score": 0.0, "source": "disabled"}
 
     try:
-        from transformers import pipeline
-
-        _finbert = pipeline(
-            "sentiment-analysis",
-            model="ProsusAI/finbert",
-            tokenizer="ProsusAI/finbert",
-            device=-1,
+        result = await asyncio.wait_for(
+            asyncio.to_thread(_finbert_infer, text), timeout=FINBERT_TIMEOUT_SEC
         )
-        results = _finbert(text[:512])
-        if results:
-            r = results[0]
-            label = r.get("label", "neutral").lower()
-            score_val = r.get("score", 0.0)
-            if label == "negative":
-                score_val = -score_val
-            elif label == "neutral":
-                score_val = 0.0
-            return {"text": text[:100], "label": label, "score": score_val}
+        if result is not None:
+            return result
     except Exception as exc:
         await logger.awarning("tools.finbert_fallback_failed", error=str(exc))
 

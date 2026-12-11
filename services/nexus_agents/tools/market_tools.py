@@ -15,8 +15,9 @@ import structlog
 logger = structlog.get_logger(__name__)
 
 from shared.service_urls import data_service_url as _dsvc
+from shared.service_urls import service_url as _svc
 DATA_SERVICE_URL = _dsvc()
-FEATURES_SERVICE_URL = os.getenv("NEXUS_FEATURES_URL", "http://localhost:8002")
+FEATURES_SERVICE_URL = _svc("NEXUS_FEATURES_URL", "nexus-features")
 
 # Broker symbol aliases for intermarket instruments (try in order)
 _SYMBOL_ALIASES: dict[str, list[str]] = {

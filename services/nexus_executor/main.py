@@ -1159,7 +1159,7 @@ async def _execution_stream_consumer() -> None:
             except Exception:
                 log.warning("executor.shadow_gate_failed — falling through", exc_info=True)
 
-            # PAPER interlock: demo orders are allowed; 'live' is always refused.
+            # Demo interlock: paper/live allowed only on a demo server; a real-money server is always refused.
             allowed, reason = _paper_demo_order_allowed()
             if not allowed:
                 log.warning("executor.mode_blocked", symbol=symbol, side=side, reason=reason)
@@ -1724,21 +1724,28 @@ def _verify_internal_request(x_nexus_internal_token: str | None = Header(default
 
 
 def _paper_demo_order_allowed() -> tuple[bool, str]:
-    """PAPER/demo only. Any 'live' mode is refused unconditionally."""
+    """Demo-only order gate (name kept for call-site compatibility).
+
+    Both ``paper`` and ``live`` modes may trade, but only when ``MT5_SERVER``
+    is a demo server. A non-demo (real-money) server is refused
+    unconditionally in every mode, so setting ``NEXUS_TRADING_MODE=live``
+    can never reach real money while the terminal is logged into a demo
+    account. Unknown modes fail closed.
+    """
     mode = os.getenv("NEXUS_TRADING_MODE", "paper").strip().lower()
-    if mode != "paper":
-        return False, f"LIVE blocked: NEXUS_TRADING_MODE={mode} (only paper is allowed)"
+    if mode not in ("paper", "live"):
+        return False, f"Unknown trading mode blocked: NEXUS_TRADING_MODE={mode!r} (expected paper or live)"
     server = os.getenv("MT5_SERVER", "")
     if "demo" not in server.lower():
-        return False, f"NON_DEMO broker blocked: MT5_SERVER={server!r}"
+        return False, f"NON_DEMO broker blocked: MT5_SERVER={server!r} (demo server required in every mode)"
     return True, ""
 
 
 @app.post("/api/executor/order", response_model=OrderResponseModel)
 async def send_order(req: SendOrderRequest, _: None = Depends(_verify_internal_request)):
     try:
-        # PAPER interlock: orders are allowed ONLY on a demo account, and
-        # 'live' mode is refused unconditionally. Shadow session still wins.
+        # Demo interlock: paper/live allowed ONLY on a demo account; a
+        # real-money server is refused in every mode. Shadow session still wins.
         allowed, reason = _paper_demo_order_allowed()
         if not allowed:
             log.warning("executor.rest.mode_blocked", symbol=req.symbol, side=req.side, reason=reason)

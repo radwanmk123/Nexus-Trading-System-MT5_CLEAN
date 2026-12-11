@@ -29,6 +29,7 @@ from .duckdb_store import DataStore
 from .backfill import BackfillRunner
 from .redis_cache import TickCache
 from .mt5_connector import MT5Connector
+from .feed_watchdog import stale_reconnect_due
 from . import economic_store
 from .ibkr_connector import IBKRConnector
 from .ccxt_connector import CCXTConnector
@@ -387,6 +388,38 @@ async def _trade_close_consumer() -> None:
 
 
 OHLCV_POLL_SEC = int(os.getenv("NEXUS_OHLCV_POLL_SEC", "30"))
+# 2026-12-10: مهلة على مستوى الناشر. الملاحظة الحيّة: بعد 14:56 UTC توقف
+# `stream:ohlcv` تماماً بلا حدث ولا استثناء، بينما التيكات تعمل و`/health` سليم —
+# أي أن الحلقة كانت مُعلّقة داخل استدعاء جلب واحد، فلم تُنشر بقية الإطارات.
+# المهلة تضمن أن إطاراً واحداً عالقاً لا يوقف بقية الإطارات إلى الأبد.
+OHLCV_FETCH_TIMEOUT_SEC = float(os.getenv("NEXUS_OHLCV_FETCH_TIMEOUT_SEC", "45"))
+# مهمة واحدة لكل (رمز، إطار): الجلب العالق لا يُستنسخ كل دورة، فلا تتراكم
+# المهام الزومبي في الخلفية.
+_ohlcv_fetch_tasks: dict[tuple[str, str], asyncio.Task] = {}
+
+
+class OHLCVFetchDeadline(RuntimeError):
+    """انتهت مهلة جلب الشموع قبل أن يعود الموصل."""
+
+
+async def _fetch_ohlcv_with_deadline(symbol: str, tf: str, count: int) -> list:
+    """اجلب الشموع بمهلة قاطعة، مع إعادة استخدام المهمة العالقة بدل تكرارها."""
+    key = (symbol, tf)
+    task = _ohlcv_fetch_tasks.get(key)
+    if task is None or task.done():
+        task = asyncio.create_task(mt5.get_ohlcv(symbol, tf, count))
+        _ohlcv_fetch_tasks[key] = task
+    try:
+        return await asyncio.wait_for(
+            asyncio.shield(task), timeout=OHLCV_FETCH_TIMEOUT_SEC,
+        )
+    except asyncio.TimeoutError as exc:
+        raise OHLCVFetchDeadline(
+            f"{symbol}/{tf} exceeded {OHLCV_FETCH_TIMEOUT_SEC:.0f}s"
+        ) from exc
+    finally:
+        if task.done():
+            _ohlcv_fetch_tasks.pop(key, None)
 # Comma-separated list of timeframes to stream. Scalping needs M5 (primary
 # decision TF) plus M15/H1 (confirmation TFs). A single value also works.
 OHLCV_TIMEFRAMES = [
@@ -395,6 +428,67 @@ OHLCV_TIMEFRAMES = [
     if tf.strip()
 ] or ["M15"]
 OHLCV_BAR_COUNT = int(os.getenv("NEXUS_OHLCV_BAR_COUNT", "300"))
+
+# Frozen-feed watchdog (2026-12-10): a stalled MT5 worker returns the same last
+# bar forever without raising, so the reconnect-on-error path never fires and
+# stream:ohlcv silently stops. Count stale skips and force one reconnect.
+OHLCV_STALE_RECONNECT_AFTER = int(os.getenv("NEXUS_OHLCV_STALE_RECONNECT_AFTER", "10"))
+OHLCV_RECONNECT_COOLDOWN_SEC = float(os.getenv("NEXUS_OHLCV_RECONNECT_COOLDOWN_SEC", "180"))
+# 2026-12-10: forced disconnects from inside the publisher wedged the OHLCV loop
+# twice (10 disconnects 12:38–13:03, then one at 14:00 left stream:ohlcv silent
+# from 14:16 on, with no exception). Detection is therefore always on, but the
+# destructive recovery is opt-in until a safe connector-level primitive is
+# verified. Default off: log a loud warning and let the operator/watchdog act.
+OHLCV_AUTO_RECONNECT = os.getenv("NEXUS_OHLCV_AUTO_RECONNECT", "0").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+_stale_streak: dict[tuple[str, str], int] = {}
+_last_forced_reconnect = 0.0
+
+
+def _parse_bar_ts(value: str) -> datetime | None:
+    """Parse an ISO bar timestamp, or None when it cannot be read."""
+    try:
+        dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+
+async def _force_mt5_reconnect(reason: str, **fields: Any) -> bool:
+    """Reconnect MT5 once per cooldown window, whatever triggered it.
+
+    Never acts on a connection that is already down: the connector's own
+    recovery path owns that case, and disconnecting twice wedged the publisher
+    on 2026-12-10.
+    """
+    global _last_forced_reconnect
+    if not getattr(mt5, "connected", False):
+        await log.adebug("ohlcv.reconnect_skipped_disconnected", reason=reason, **fields)
+        return False
+    now = time.monotonic()
+    if (now - _last_forced_reconnect) < OHLCV_RECONNECT_COOLDOWN_SEC:
+        return False
+    _last_forced_reconnect = now
+    await log.awarning(
+        "ohlcv.reconnecting_mt5", reason=reason, connected=mt5.connected, **fields
+    )
+    try:
+        await mt5.disconnect()
+        await asyncio.sleep(2)
+        await mt5.connect(
+            login=MT5_LOGIN,
+            password=MT5_PASSWORD,
+            server=MT5_SERVER,
+            path=MT5_PATH,
+        )
+        return True
+    except Exception:
+        await log.aexception("ohlcv.reconnect_failed")
+        return False
 
 import json as _json
 
@@ -413,7 +507,15 @@ async def _ohlcv_publisher() -> None:
         for symbol in STREAM_SYMBOLS:
             for tf in OHLCV_TIMEFRAMES:
                 try:
-                    bars = await mt5.get_ohlcv(symbol, tf, OHLCV_BAR_COUNT)
+                    try:
+                        bars = await _fetch_ohlcv_with_deadline(
+                            symbol, tf, OHLCV_BAR_COUNT,
+                        )
+                    except OHLCVFetchDeadline as exc:
+                        await log.awarning(
+                            "ohlcv.fetch_timeout", symbol=symbol, tf=tf, error=str(exc),
+                        )
+                        continue
                     if not bars:
                         await log.awarning("ohlcv.no_bars", symbol=symbol, tf=tf)
                         continue
@@ -458,11 +560,47 @@ async def _ohlcv_publisher() -> None:
                     guard_key = (symbol, tf)
                     if not race_guard_accept(bar_ts_iso, _last_published_bar_ts.get(guard_key)):
                         # حدث قديم/متأخر (≤ آخر bar معالج) — تجاهل (ق19.4).
+                        _streak = _stale_streak.get(guard_key, 0) + 1
+                        _stale_streak[guard_key] = _streak
                         await log.adebug(
                             "ohlcv.stale_bar_skipped", symbol=symbol, tf=tf,
                             bar_ts=bar_ts_iso, last=_last_published_bar_ts.get(guard_key),
+                            streak=_streak,
                         )
+                        # A frozen feed returns the same bar forever without an
+                        # exception; only the stale path can detect it. The test
+                        # is timeframe-aware: H4 legitimately repeats a bar for
+                        # four hours, so lateness (not the skip count) decides.
+                        _bar_dt = _parse_bar_ts(bar_ts_iso)
+                        _age = (
+                            (datetime.now(timezone.utc) - _bar_dt).total_seconds()
+                            if _bar_dt is not None
+                            else 0.0
+                        )
+                        if stale_reconnect_due(
+                            _streak, time.monotonic(), _last_forced_reconnect,
+                            last_bar_age_sec=_age,
+                            timeframe=tf,
+                            threshold=OHLCV_STALE_RECONNECT_AFTER,
+                            cooldown_s=OHLCV_RECONNECT_COOLDOWN_SEC,
+                        ):
+                            # Always visible: the original 11:29 outage was
+                            # invisible because this path logged at debug level
+                            # and raised nothing.
+                            await log.awarning(
+                                "ohlcv.stale_feed_detected", symbol=symbol, tf=tf,
+                                streak=_streak, last_bar=bar_ts_iso,
+                                age_sec=round(_age, 1),
+                                auto_reconnect=OHLCV_AUTO_RECONNECT,
+                            )
+                            if OHLCV_AUTO_RECONNECT:
+                                _stale_streak[guard_key] = 0
+                                await _force_mt5_reconnect(
+                                    "stale_feed", symbol=symbol, tf=tf,
+                                    streak=_streak, last_bar=bar_ts_iso,
+                                )
                         continue
+                    _stale_streak[guard_key] = 0
                     _last_published_bar_ts[guard_key] = bar_ts_iso
                     # الشاشة التاريخية تقرأ DuckDB؛ احفظ الشمعة المغلقة أيضاً
                     # (idempotent عبر uq_ohlcv_bar) فتظهر تحديثات اليوم فعلياً.

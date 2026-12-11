@@ -1,5 +1,5 @@
 """
-Nexus Agents — FastAPI application (Service 5, port 8004).
+Nexus Agents — FastAPI application (Service 5, port 9004).
 
 Exposes REST endpoints for agent status, evaluation triggers, and reasoning
 retrieval.  A background task consumes Signal events from Redis Streams
@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import socket
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -20,12 +21,13 @@ import structlog
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-from shared.constants import RedisStream, ServiceName
+from shared.constants import SERVICE_PORTS, RedisStream, ServiceName
 from shared.events import (
     AgentAnalysisEvent,
     AgentVerdictEvent,
     Event,
     SignalEvent,
+    _unflatten,
 )
 from shared.redis_client import RedisClient
 from shared.kill_switch import read_kill_switch
@@ -42,9 +44,17 @@ _setup_logger("nexus-agents")
 logger = structlog.get_logger(__name__)
 
 SERVICE_NAME = ServiceName.AGENTS
-SERVICE_PORT = int(os.getenv("NEXUS_SERVICE_PORT", "8004"))
+SERVICE_PORT = int(os.getenv("NEXUS_SERVICE_PORT") or SERVICE_PORTS["nexus-agents"])
 CONSUMER_GROUP = "nexus-agents-cg"
-CONSUMER_NAME = f"agent-worker-{uuid.uuid4().hex[:6]}"
+# 2026-12-10: 124 مستهلكاً و120 رسالة معلقة في المجموعة لأن الاسم كان عشوائياً
+# في كل إعادة تشغيل ولا شيء يستعيد ما علق. الاسم الآن ثابت للمضيف ومتغيّر
+# بالعملية (PID) حتى يُعرف المستهلك الميت، والاستعادة صارت مفعّلة.
+CONSUMER_NAME = (
+    os.getenv("NEXUS_AGENT_CONSUMER_NAME", "").strip()
+    or f"agent-worker-{socket.gethostname().split('.')[0][:12]}-{os.getpid()}"
+)
+# أي رسالة في ``nexus-agents-cg`` لم تُقرّ منذ 10 دقائق تُعاد معالجتها.
+AGENT_RECLAIM_IDLE_MS = int(os.getenv("NEXUS_AGENT_RECLAIM_IDLE_MS", "600000"))
 
 # Research scheduler config
 RESEARCH_INTERVAL_SEC = int(os.getenv("NEXUS_RESEARCH_INTERVAL_SEC", str(60 * 30)))
@@ -103,14 +113,18 @@ _last_agent_cycle_ts: dict[str, float] = {}
 
 async def _consume_signals() -> None:
     """Background loop: read Signal events and trigger agent evaluation."""
-    await logger.ainfo("consumer.starting", group=CONSUMER_GROUP)
+    await logger.ainfo("consumer.starting", group=CONSUMER_GROUP, consumer=CONSUMER_NAME)
     async for event in redis_client.subscribe_stream(
         RedisStream.SIGNAL_STREAM,
         CONSUMER_GROUP,
         CONSUMER_NAME,
+        reclaim_min_idle_ms=AGENT_RECLAIM_IDLE_MS,
     ):
         if event.event_type != "signal":
             continue
+        # must exist before the try: an exception on the first line below used to
+        # raise UnboundLocalError inside the handler, which killed the whole loop.
+        cycle_id = ""
         try:
             signal_ev: SignalEvent = event  # type: ignore[assignment]
 
@@ -142,7 +156,7 @@ async def _consume_signals() -> None:
                 timeout=CYCLE_TIMEOUT_SEC,
             )
         except asyncio.TimeoutError:
-            if cycle_id in _cycle_store:
+            if cycle_id and cycle_id in _cycle_store:
                 _cycle_store[cycle_id]["status"] = "error"
                 _cycle_store[cycle_id]["error"] = f"Timeout after {CYCLE_TIMEOUT_SEC}s"
             await logger.awarning(
@@ -151,7 +165,88 @@ async def _consume_signals() -> None:
                 timeout_sec=CYCLE_TIMEOUT_SEC,
             )
         except Exception:
-            await logger.aexception("consumer.evaluation_error")
+            await logger.aexception("consumer.evaluation_error", cycle_id=cycle_id)
+
+
+def _signal_from_stream_fields(
+    fields: dict[str, Any],
+    symbol: str,
+) -> tuple[dict[str, Any], dict[str, float]] | None:
+    """Parse one ``stream:signals`` entry into ``(ml_signal, features)``.
+
+    Returns ``None`` when the entry is for another symbol or carries no features.
+    Values arrive as strings from Redis and are converted back to numbers, because
+    the researchers and the regime classifier call ``float()`` on them.
+    """
+    if str(fields.get("symbol", "")).upper() != symbol.upper():
+        return None
+    event = _unflatten(dict(fields))
+    raw_features = event.get("features")
+    if not isinstance(raw_features, dict) or not raw_features:
+        return None
+
+    features: dict[str, float] = {}
+    for key, value in raw_features.items():
+        try:
+            features[key] = float(value)
+        except (TypeError, ValueError):
+            continue
+    if not features:
+        return None
+
+    raw_scores = event.get("ml_scores") or {}
+    ml_scores: dict[str, float] = {}
+    if isinstance(raw_scores, dict):
+        for key, value in raw_scores.items():
+            try:
+                ml_scores[key] = float(value)
+            except (TypeError, ValueError):
+                continue
+
+    try:
+        confidence = float(event.get("confidence", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        confidence = 0.0
+
+    return (
+        {
+            "direction": str(event.get("direction", "") or ""),
+            "confidence": confidence,
+            "ml_scores": ml_scores,
+        },
+        features,
+    )
+
+
+async def _latest_signal_snapshot(
+    symbol: str,
+    *,
+    lookback: int = 400,
+) -> tuple[dict[str, Any], dict[str, float]]:
+    """Recover the newest ``(ml_signal, features)`` for ``symbol`` from Redis.
+
+    ``POST /api/agents/evaluate/{symbol}`` has no request body, and
+    ``_run_evaluation_cycle`` used `features or {}` without ever hydrating them.
+    Every researcher therefore ran on an empty feature dict and the cycle always
+    ended at `Heuristic: no clear directional edge.` with conviction 40 — verified
+    live at 2026-12-09 22:58 UTC, while the same market produced BUY 81 one cycle
+    later through the stream path. The dashboard "evaluate" button was therefore
+    structurally incapable of reproducing a real decision.
+    """
+    try:
+        rows = await redis_client.r.xrevrange(
+            RedisStream.SIGNAL_STREAM.value, count=lookback
+        )
+    except Exception as exc:  # noqa: BLE001 - a missing stream must not break the cycle
+        await logger.awarning("evaluate.signal_snapshot_failed", symbol=symbol, error=str(exc))
+        return {}, {}
+
+    for _entry_id, fields in rows or []:
+        parsed = _signal_from_stream_fields(dict(fields), symbol)
+        if parsed is not None:
+            return parsed
+    await logger.awarning("evaluate.signal_snapshot_empty", symbol=symbol, scanned=len(rows or []))
+    return {}, {}
 
 
 async def _run_evaluation_cycle(
@@ -185,6 +280,16 @@ async def _run_evaluation_cycle(
 
     session_state = await redis_client.cache_get("session:state")
     current_session = session_state.get("name", "UNKNOWN") if session_state else "UNKNOWN"
+
+    # Hydrate a missing feature set instead of evaluating on `{}` (see
+    # `_latest_signal_snapshot`). The manual POST and any caller that omits the
+    # payload then produce the same decision as the live stream path.
+    if not features or not ml_signal:
+        _snap_signal, _snap_features = await _latest_signal_snapshot(symbol)
+        if not features:
+            features = _snap_features
+        if not ml_signal:
+            ml_signal = _snap_signal
 
     try:
         symbol_positions = await get_open_positions(symbol)

@@ -214,6 +214,7 @@ int WriteValues(MqlCalendarValue &values[], datetime fetch_window_start)
                 "actual_raw", "actual", "forecast_raw", "forecast",
                 "previous_raw", "previous", "revised_previous_raw", "revised_previous",
                 "change_id", "fetched_at_utc", "source");
+      FileFlush(fh);
      }
 
    for(int i = 0; i < ArraySize(values); i++)
@@ -258,8 +259,17 @@ int WriteValues(MqlCalendarValue &values[], datetime fetch_window_start)
                );
       added++;
       g_rows_written++;
+
+      // 2026-12-10: on 2026-12-08 a terminal kill during this loop left the last
+      // 2.2 MB of the 16 MB CSV zero-filled, which made csv.DictReader throw
+      // "field larger than field limit (131072)" and killed the news blackout
+      // gate in Python for two days. Flushing periodically bounds how much of
+      // the file can be lost/unwritten when the terminal dies mid-export.
+      if((added % 50) == 0)
+         FileFlush(fh);
      }
 
+   FileFlush(fh);
    FileClose(fh);
    return(added);
   }
@@ -274,7 +284,7 @@ long LoadChangeID()
       return(0);
    string line = FileReadString(fh);
    FileClose(fh);
-   return((ulong)StringToInteger(line));
+   return(StringToInteger(line));
   }
 
 void SaveChangeID(const ulong id)

@@ -14,7 +14,16 @@ from shared.nexus_trades import normalize_nexus_comment
 
 logger = structlog.get_logger(__name__)
 
-EXECUTOR_SERVICE_URL = os.getenv("NEXUS_EXECUTOR_URL", "http://localhost:8007")
+from shared.service_urls import service_url as _svc
+EXECUTOR_SERVICE_URL = _svc("NEXUS_EXECUTOR_URL", "nexus-executor")
+
+# 2026-12-10: 10s was shorter than a real broker round trip. At 11:02:26 the
+# agent logged `tools.send_order_timeout` while the executor actually FILLED the
+# order 3s later (ticket 47958695) — the graph then recorded a failed execution
+# for a position that existed. A submitted order cannot be un-sent, so the only
+# safe direction is to wait longer; the executor's own
+# `_is_duplicate_order`/anti-stacking guards cover a genuine retry.
+ORDER_SUBMIT_TIMEOUT_S = float(os.getenv("NEXUS_ORDER_SUBMIT_TIMEOUT_S", "45"))
 
 
 def _normalise_order_payload(order_params: dict[str, Any]) -> dict[str, Any]:
@@ -54,7 +63,7 @@ async def send_order(order_params: dict[str, Any]) -> dict[str, Any]:
     """
     try:
         payload = _normalise_order_payload(order_params)
-        async with new_client(timeout=10.0) as client:
+        async with new_client(timeout=ORDER_SUBMIT_TIMEOUT_S) as client:
             resp = await client.post(
                 f"{EXECUTOR_SERVICE_URL}/api/executor/order",
                 json=payload,

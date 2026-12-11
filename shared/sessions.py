@@ -6,6 +6,7 @@ Schedule aligned with config/sessions.yaml (UTC).
 """
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from enum import StrEnum, unique
 
@@ -30,10 +31,22 @@ _SESSION_SCHEDULE: dict[TradingSession, tuple[int, int]] = {
 }
 
 
-def detect_session(utc_hour: int | None = None) -> TradingSession:
-    """Detect active session from UTC hour. OVERLAP takes priority 12-16."""
+def detect_session(
+    utc_hour: int | None = None,
+    utc_weekday: int | None = None,
+) -> TradingSession:
+    """Detect active session from UTC hour. OVERLAP takes priority 12-16.
+
+    When ``utc_weekday`` is given (Mon=0) the weekly market closure is applied
+    first: Friday from 21:00 UTC, all Saturday, and Sunday before 22:00 UTC map
+    to OFF_HOURS. Before this, a Saturday afternoon returned OVERLAP — i.e. a
+    "tradeable" session on a closed market — and the Session Governor, once it
+    started trusting this function, would have inherited that.
+    """
     if utc_hour is None:
         utc_hour = datetime.now(timezone.utc).hour
+    if utc_weekday is not None and is_market_closed(utc_weekday, utc_hour):
+        return TradingSession.OFF_HOURS
 
     if 12 <= utc_hour < 16:
         return TradingSession.OVERLAP
@@ -48,8 +61,25 @@ def detect_session(utc_hour: int | None = None) -> TradingSession:
     return TradingSession.OFF_HOURS
 
 
+def is_market_closed(utc_weekday: int, utc_hour: int) -> bool:
+    """Weekly FX/metals closure: Fri >= 21:00 UTC, Sat, Sun < 22:00 UTC.
+
+    Aligned with ``config/sessions.yaml`` (``friday_wind_down`` 18:00,
+    ``sunday_open.market_open`` 22:00) and with the broker feed, which stops
+    ticking on Friday evening.
+    """
+    if utc_weekday == 5:
+        return True
+    if utc_weekday == 4 and utc_hour >= 21:
+        return True
+    if utc_weekday == 6 and utc_hour < 22:
+        return True
+    return False
+
+
 def detect_session_now() -> TradingSession:
-    return detect_session(datetime.now(timezone.utc).hour)
+    now = datetime.now(timezone.utc)
+    return detect_session(now.hour, now.weekday())
 
 
 def session_to_key(session: TradingSession | str) -> str:
@@ -61,6 +91,31 @@ def session_to_key(session: TradingSession | str) -> str:
         "OFF_HOURS": "off_hours",
     }
     return mapping.get(s, s.lower())
+
+
+# ── Session tradeability — single source of truth (P0-1) ─────────────────────
+# nexus-risk and the Session Governor must agree on *which* sessions may open a
+# trade. Before this helper each service had its own table, so at 21:00–22:00 UTC
+# the governor said SYDNEY while risk said OFF_HOURS and every order was rejected
+# after the decision had already been taken.
+ALLOW_OFF_HOURS: bool = os.getenv("NEXUS_ALLOW_OFF_HOURS", "false").strip().lower() == "true"
+
+TRADEABLE_SESSIONS: frozenset[str] = frozenset(
+    s.strip().upper()
+    for s in os.getenv("NEXUS_ALLOWED_SESSIONS", "LONDON,NEW_YORK,OVERLAP").split(",")
+    if s.strip()
+)
+
+
+def is_session_tradeable(session: TradingSession | str) -> bool:
+    """Return True when a new position may be opened in ``session``.
+
+    ``NEXUS_ALLOW_OFF_HOURS=true`` disables the gate entirely (kept for parity
+    with the legacy nexus-risk behaviour).
+    """
+    if ALLOW_OFF_HOURS:
+        return True
+    return str(session).upper() in TRADEABLE_SESSIONS
 
 
 # Session size multipliers for risk (aligned with risk_rules.yaml)

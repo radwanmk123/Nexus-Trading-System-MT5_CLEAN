@@ -55,6 +55,10 @@ sessions:
     min_conviction: 50
 
   off_hours:
+    # 21:00–22:00 UTC. هذه المعاملات لا تُستخدم إلا إذا سمح المالك صراحةً بنافذة
+    # خارج الجلسات: `NEXUS_ALLOW_OFF_HOURS=true`. القيمة الحالية في `.env` هي
+    # `false`، و`shared.sessions.is_session_tradeable()` هي البوابة الملزمة —
+    # هذا الملف يوفّر معاملات فقط، ولا يمنح إذن تداول.
     start: "21:00"
     end: "22:00"
     mode: opportunistic

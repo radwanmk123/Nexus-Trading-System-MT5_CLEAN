@@ -11,6 +11,7 @@ source=MT5-CALENDAR-ONEROYAL) ويحوّله إلى CalendarEvent النظامي
 from __future__ import annotations
 
 import csv
+import io as _io
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -54,18 +55,11 @@ def load_mt5_csv(path: str | Path) -> list[CalendarEvent]:
     if not p.exists():
         return []
     events: list[CalendarEvent] = []
-    # EA يكتب أسماء أحداث بترميز Windows — نحمل بتسامح (utf-8 ثم cp1252 ثم latin-1)
-    import io as _io
-    raw = p.read_bytes()
-    text = None
-    for enc in ("utf-8-sig", "cp1252", "latin-1"):
-        try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if text is None:
-        text = raw.decode("utf-8", errors="replace")
+    # Tolerant read: the MT5 exporter can leave a NUL-filled tail when the
+    # terminal dies mid-write, and `csv` then raises `csv.Error`, which used to
+    # make this function return [] — an empty calendar screen with no symptom.
+    from shared.csv_safe import read_csv_text
+    text = read_csv_text(p)
     try:
         with _io.StringIO(text, newline="") as f:
             for row in csv.DictReader(f):
