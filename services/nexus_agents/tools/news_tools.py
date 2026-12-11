@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from functools import lru_cache
 from typing import Any
 
@@ -28,6 +29,13 @@ FINBERT_SERVICE_TIMEOUT_SEC = float(os.getenv("NEXUS_FINBERT_SERVICE_TIMEOUT_SEC
 # (measured: "gold rallies sharply as CPI is much weaker" → -0.90). Enable only
 # deliberately with NEXUS_AGENT_FINBERT=1.
 FINBERT_FALLBACK_ENABLED = os.getenv("NEXUS_AGENT_FINBERT", "0").strip().lower() in {"1", "true", "yes", "on"}
+# Failure cooldown: while the news service is cold, its first FinBERT load
+# takes minutes server-side, so every headline used to burn a full 15s
+# client timeout (5 identical tools.finbert_service_failed lines per cycle).
+# After a failure, skip the service for a short window and answer neutral
+# immediately; a success clears the cooldown.
+FINBERT_FAILURE_COOLDOWN_SEC = float(os.getenv("NEXUS_FINBERT_FAILURE_COOLDOWN_SEC", "60"))
+_finbert_last_failure_ts: float = 0.0
 
 
 async def fetch_news(query: str) -> list[dict[str, Any]]:
@@ -125,6 +133,13 @@ async def finbert_score(text: str) -> dict[str, Any]:
     this coroutine, blocking the whole uvicorn event loop (~83 s ``/health``).
     The pipeline is now cached and executed in a worker thread.
     """
+    global _finbert_last_failure_ts
+    if (
+        _finbert_last_failure_ts
+        and (time.monotonic() - _finbert_last_failure_ts) < FINBERT_FAILURE_COOLDOWN_SEC
+    ):
+        return {"text": text[:100], "label": "neutral", "score": 0.0, "source": "cooldown"}
+
     try:
         async with new_client(timeout=FINBERT_SERVICE_TIMEOUT_SEC) as client:
             resp = await client.post(
@@ -139,8 +154,10 @@ async def finbert_score(text: str) -> dict[str, Any]:
                     label = "positive"
                 elif score < -0.05:
                     label = "negative"
+                _finbert_last_failure_ts = 0.0
                 return {"text": text[:100], "label": label, "score": score, "source": "nexus-news"}
     except Exception as exc:
+        _finbert_last_failure_ts = time.monotonic()
         await logger.awarning("tools.finbert_service_failed", error=str(exc))
 
     if not FINBERT_FALLBACK_ENABLED:

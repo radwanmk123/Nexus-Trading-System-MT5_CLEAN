@@ -59,6 +59,21 @@ def _llm_call_timeout_sec() -> float:
         return 120.0
 
 
+def _local_max_tokens(requested: int) -> int:
+    """Cap generation length for local (CPU) models.
+
+    llama3.2:3b generating the configured 800 tokens takes minutes per call
+    on this host; debate/analysis nodes only need a short statement. The cap
+    halves worst-case latency while keeping the same model and prompts.
+    Env-overridable (``NEXUS_AGENT_LLM_MAX_TOKENS``), floor 50 tokens.
+    """
+    try:
+        cap = int(os.getenv("NEXUS_AGENT_LLM_MAX_TOKENS", "400"))
+    except ValueError:
+        cap = 400
+    return max(50, min(int(requested), cap))
+
+
 class BaseAgent(ABC):
     """Abstract base for every Nexus trading agent (A1-A12)."""
 
@@ -110,6 +125,8 @@ class BaseAgent(ABC):
         # Local CPU llama3.2:3b needs >60s for a 600-token prompt; the old
         # 30s default killed every agent LLM call (audit: 500s at exactly
         # 30.0s in ollama log → "[LLM unavailable]" fallback everywhere).
+        if provider == "local":
+            tokens = _local_max_tokens(tokens)
         timeout = int(os.getenv("NEXUS_LLM_REQUEST_TIMEOUT_SEC", "600"))
         return make_llm(temperature=temp, max_tokens=tokens, model=model, request_timeout=timeout)
 

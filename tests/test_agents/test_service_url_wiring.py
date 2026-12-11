@@ -118,6 +118,9 @@ def test_finbert_local_fallback_is_off_by_default(monkeypatch):
     monkeypatch.setattr(news_tools, "_finbert_infer", must_not_run)
     monkeypatch.setattr(news_tools, "new_client", boom)
     monkeypatch.setattr(news_tools, "FINBERT_FALLBACK_ENABLED", False)
+    # Reset the failure-cooldown stamp (2026-12-11): a previous test's failed
+    # service call must not short-circuit this one into the cooldown path.
+    monkeypatch.setattr(news_tools, "_finbert_last_failure_ts", 0.0)
 
     result = asyncio.run(news_tools.finbert_score("gold rallied on CPI"))
 
