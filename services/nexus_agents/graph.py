@@ -87,6 +87,8 @@ def build_graph(redis_client: RedisClient) -> Any:
         _log_transition("regime_analysis")
         try:
             return await regime_analyst.invoke(state)
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             state["errors"].append(f"A0_RegimeAnalyst: {exc}")
             state["regime_analysis"] = {
@@ -103,6 +105,8 @@ def build_graph(redis_client: RedisClient) -> Any:
         async def _safe(agent, st: AgentState, label: str) -> AgentState:
             try:
                 return await agent.invoke(st)
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 st["errors"].append(f"{label}: {exc}")
                 await logger.awarning("graph.agent_error", agent=label, error=str(exc))
@@ -141,6 +145,8 @@ def build_graph(redis_client: RedisClient) -> Any:
         async def _safe(agent, st: AgentState, label: str) -> AgentState:
             try:
                 return await agent.invoke(st)
+            except asyncio.CancelledError:
+                raise
             except Exception as exc:
                 st["errors"].append(f"{label}: {exc}")
                 await logger.awarning("graph.agent_error", agent=label, error=str(exc))

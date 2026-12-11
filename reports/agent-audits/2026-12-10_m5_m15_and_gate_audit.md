@@ -1425,3 +1425,37 @@ POST :9005/api/news/analyze  {"text":"gold rallies sharply as CPI comes much wea
 - **الحذوفات الـ352**: قرار مستقل مطلوب (تنظيف repo أم استعادة).
 - **الحافة**: دقة OOS ~52% بلا PF مثبت — LIVE الحالي على **ديمو** فقط
   ولا يُقدَّم كإثبات ربحية.
+
+
+---
+
+## Part 22 — إصلاح تعليق دورة الوكلاء (LLM timeouts) واستعادة الأحكام
+
+### الجذر
+الدورة الحية بدأت 17:44:34 وعلقت >20 دقيقة بلا `cycle_timeout` رغم
+`wait_for(300s)`. السبب: `asyncio.CancelledError` فرعٌ من `Exception`،
+و`safe_invoke` وعقدتا الرسم تلتقطان `Exception` عامًا فتبتلعان الإلغاء
+وتكملان العقد تباعًا، ولكل نداء LLM مهلة مقبس 600 ثانية.
+
+### الإصلاح
+| الملف | التغيير |
+|---|---|
+| `services/nexus_agents/agents/base_agent.py` | `_llm_call_timeout_sec()` + `_ainvoke_bounded()` (120ث افتراضي، `None` عند المهلة ⇒ بديل استدلالي)؛ إعادة رفع `CancelledError` في `safe_invoke` |
+| `services/nexus_agents/graph.py` | إعادة رفع `CancelledError` في `regime_analysis` و`_safe`×2 |
+| `.env` (محلي/متجاهل من Git) | `NEXUS_CYCLE_TIMEOUT_SEC=900` |
+| `tests/test_agents/test_llm_timeout_guards.py` | 10 اختبارات جديدة |
+
+### الدليل الحي (2026-12-11)
+```
+19:55:28 consumer.signal_received
+19:58:18 agent.llm_timeout        ← المهلة القاطعة تعمل
+20:00:29 / 20:01:15 / 20:01:45 / 20:03:47 / 20:05:53 agent.llm_timeout
+20:06:00 cycle.completed          ← أول دورة تكتمل في هذا الإقلاع
+20:06:05 consumer.signal_received ← الحلقة حية للدورة التالية
+```
+نُشر حكم جديد `NO_TRADE` (العدد 407←408) لأول مرة منذ 10 ديسمبر،
+واستمرت التيارات `ohlcv→features→signals` تتقدم حتى 20:08 UTC.
+الوضع الحي بقي مطبقًا بعد إعادة تشغيل الجهاز: الـexecutor أعلن
+`trading_mode_env=live, paper_demo_allowed=true, broker_connected=true`.
+ملاحظة جانبية: `tools.finbert_service_failed` يتكرر كل ~15 ثانية
+(نداءات خدمة الأخبار) دون أن يعيق اكتمال الدورات الآن.

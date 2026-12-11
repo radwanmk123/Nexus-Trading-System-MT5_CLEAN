@@ -10,6 +10,7 @@ Provides:
 """
 from __future__ import annotations
 
+import asyncio
 import os
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
@@ -42,6 +43,20 @@ def _load_agent_configs() -> dict[str, Any]:
 
 
 _AGENT_CONFIGS = _load_agent_configs()
+
+
+def _llm_call_timeout_sec() -> float:
+    """Hard per-call deadline for one LLM invocation (env-overridable).
+
+    The socket request timeout (600s default) bounds the HTTP call, not the
+    agent node: without this deadline one slow local-model call parks the
+    whole evaluation cycle indefinitely (measured 2026-12-11: a cycle ran
+    20+ minutes with no timeout event while Ollama calls queued).
+    """
+    try:
+        return max(5.0, float(os.getenv("NEXUS_AGENT_LLM_TIMEOUT_SEC", "120")))
+    except ValueError:
+        return 120.0
 
 
 class BaseAgent(ABC):
@@ -98,6 +113,23 @@ class BaseAgent(ABC):
         timeout = int(os.getenv("NEXUS_LLM_REQUEST_TIMEOUT_SEC", "600"))
         return make_llm(temperature=temp, max_tokens=tokens, model=model, request_timeout=timeout)
 
+    async def _ainvoke_bounded(self, chain, input_dict: dict[str, Any]) -> Any:
+        """``chain.ainvoke`` with a hard asyncio deadline.
+
+        Returns ``None`` on timeout so callers fall back to their heuristic
+        path instead of stalling the graph. External cancellation
+        (``CancelledError``) is deliberately NOT caught: it must propagate
+        so the consumer's cycle timeout can actually stop the cycle.
+        """
+        timeout = _llm_call_timeout_sec()
+        try:
+            return await asyncio.wait_for(chain.ainvoke(input_dict), timeout=timeout)
+        except asyncio.TimeoutError:
+            await logger.awarning(
+                "agent.llm_timeout", agent=self.agent_id, timeout_sec=timeout,
+            )
+            return None
+
     async def _invoke_with_budget(self, chain, input_dict: dict[str, Any]) -> Any:
         """Invoke a LangChain chain with daily budget enforcement.
 
@@ -111,12 +143,12 @@ class BaseAgent(ABC):
         redis = self.redis
         if redis is None:
             # No Redis client — skip budget tracking, call directly
-            return await chain.ainvoke(input_dict)
+            return await self._ainvoke_bounded(chain, input_dict)
 
         try:
             status = await budget_status(redis.r)
         except Exception:
-            return await chain.ainvoke(input_dict)
+            return await self._ainvoke_bounded(chain, input_dict)
 
         if not status["allowed"]:
             logger.warning(
@@ -125,7 +157,10 @@ class BaseAgent(ABC):
             )
             return None
 
-        result = await chain.ainvoke(input_dict)
+        result = await self._ainvoke_bounded(chain, input_dict)
+        if result is None:
+            # LLM deadline exceeded: callers handle None via heuristic fallback.
+            return None
 
         # Record usage from response metadata (best-effort)
         try:
@@ -228,6 +263,11 @@ class BaseAgent(ABC):
         """Invoke with error handling — failures are logged and recorded in state."""
         try:
             return await self.invoke(state)
+        except asyncio.CancelledError:
+            # Cancellation must propagate: swallowing it (CancelledError is an
+            # Exception subclass) defeats the consumer's cycle timeout and
+            # wedges the whole signal loop on one slow LLM call.
+            raise
         except Exception as exc:
             error_msg = f"[{self.agent_id}:{self.name}] {exc}"
             state["errors"].append(error_msg)
