@@ -119,3 +119,24 @@
   من داخل معالج الاستثناء ويقتل حلقة الاستهلاك كلها عند أول حدث تالف.
 - ملفات الاختبارات: `tests/test_data/test_ohlcv_fetch_deadline.py` (جديد) و
   `tests/test_agents/test_agent_stream_consumer.py` (جديد).
+
+
+## D-011 · 2026-12-11 · APPLIED (بإذن المالك الصريح)
+- **قفل التنفيذ صار demo-only في كل وضع**: `_paper_demo_order_allowed()` في
+  `services/nexus_executor/main.py` يسمح بـ `paper` و`live` فقط عندما يكون
+  `MT5_SERVER` خادم ديمو؛ أي سيرفر حقيقي يُرفض دون قيد في كلا الوضعين، وأي وضع
+  مجهول يفشل مغلقًا. الاسم بقي للتوافق مع مواضع الاستدعاء. اختبارات:
+  `tests/test_executor_live_demo_gate.py` (7) + القائمة = 15 passed.
+- **المدير المُدار يحترم `.env`**: `nexus_stack_manager.py::_env_trading_mode()`
+  يقرأ آخر سطر `NEXUS_TRADING_MODE` (paper|live، وإلا paper) ويمرر
+  `--live --confirm-live` عند live، و`write_state` يسجل الوضع الفعلي.
+  قلب `.env` إلى `live` مع إعادة تشغيل مُدارة (STOP→START) فعّل فعليًا:
+  `/health` للـexecutor أعاد `trading_mode_env=live, paper_demo_allowed=true,
+  broker_connected=true, kill_switch=false` على حساب OneRoyal-Demo.
+- **تتبع النموذج verified**: كُتب `models_store/XAUUSD/traders_metadata.json`
+  مربوطًا بـ `ds_72ffa0c76fd2af69877f38e5` (approved، 42 مدخلًا مطابقًا للقطعة)
+  مع مقاييس OOS صادقة (test acc 0.5215 / AUC 0.5296) وبدون PF مُدّعى.
+  حكم `verify_model_metadata`: **verified**.
+- **النشر**: commit `970af740f07881ad97f3fc1c231066e3cd97f2f2` على `main`
+  (44 ملفًا من عمل الجلسة فقط؛ 352 حذفًا سابقًا بقيت محلية غير مُرسَلة)،
+  مسبوقًا بفحص أسرار (0 إصابة) ومُعاد أساسه على `origin/main` بلا تعارض.
